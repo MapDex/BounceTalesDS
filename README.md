@@ -7,6 +7,10 @@ This project is **based on decompilation** of the original Nokia JAR game:
 
 It is a native ARM9 port and does not use a Java ME emulator or runtime.
 
+## Screenshots
+
+![Bounce Tales DS - first location](screenshots/first-location.png)
+
 ## Download
 
 Download the compiled ROM from the [Releases](https://github.com/MapDex/BounceTalesDS/releases/latest) page:
