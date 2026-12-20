@@ -1,0 +1,11 @@
+#include "game.h"
+char sz_GO[sizeof(GameObject)];
+char sz_Spr[sizeof(SpriteObject)];
+char sz_Ev[sizeof(EventObject)];
+char sz_Bou[sizeof(BounceObject)];
+char sz_Wat[sizeof(WaterObject)];
+char sz_Can[sizeof(CannonObject)];
+char sz_Tramp[sizeof(TrampolineObject)];
+char sz_Egg[sizeof(EggObject)];
+char sz_En[sizeof(EnemyObject)];
+char sz_Geo[sizeof(GeometryObject)];

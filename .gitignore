@@ -1,0 +1,8 @@
+/analysis/
+/BlocksDS/
+/build/
+*.jar
+*.sav
+*.o
+*.elf
+*.map

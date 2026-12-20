@@ -1,0 +1,140 @@
+struct PolyEdge { int y0, y1; int32_t baseX, slope, curX; };
+static PolyEdge sPolyEdgesFallback[1024];
+static int sPolyActiveFallback[1024];
+static int32_t sPolyXFallback[1024];
+
+static void fillPolyMain(const int *xs, const int *ys, int n, uint32_t argb, Graphics *g) {
+    if (n < 3) return;
+    int minY = ys[0], maxY = ys[0];
+    for (int i = 1; i < n; i++) {
+        if (ys[i] < minY) minY = ys[i];
+        if (ys[i] > maxY) maxY = ys[i];
+    }
+    int y0 = minY < g->clipY ? g->clipY : minY;
+    int y1 = maxY >= g->clipY + g->clipH ? g->clipY + g->clipH - 1 : maxY;
+    if (y0 > y1) return;
+    int a = (argb >> 24) & 255;
+    if (a == 0) return;
+    int cr = (argb >> 16) & 255, cg = (argb >> 8) & 255, cb = argb & 255;
+    int sr = cr >> 3, sg = cg >> 3, sb = cb >> 3;
+    uint16_t c555 = (uint16_t)(sr | (sg << 5) | (sb << 10) | 0x8000);
+    int clipL = g->clipX, clipR = g->clipX + g->clipW;
+
+    // Keep edge working data in DTCM (stack) for small polygons; this is far faster
+    // than repeatedly missing the tiny 4 KB data cache in main RAM.
+    PolyEdge edgesLocal[96];
+    int activeLocal[96];
+    int32_t xLocal[96];
+    int cap = 96;
+    PolyEdge *edges;
+    int *active;
+    int32_t *xvals;
+    if (n <= 96) {
+        edges = edgesLocal; active = activeLocal; xvals = xLocal;
+    } else {
+        cap = 1024;
+        edges = sPolyEdgesFallback; active = sPolyActiveFallback; xvals = sPolyXFallback;
+    }
+
+    int edgeCount = 0;
+    for (int i = 0; i < n && edgeCount < cap; i++) {
+        int j = (i + 1 == n) ? 0 : i + 1;
+        int ey0 = ys[i], ey1 = ys[j];
+        if (ey0 == ey1) continue;
+        int ex0 = xs[i], ex1 = xs[j];
+        if (ey0 > ey1) {
+            int t = ey0; ey0 = ey1; ey1 = t;
+            t = ex0; ex0 = ex1; ex1 = t;
+        }
+        if (ey1 <= y0 || ey0 > y1) continue;
+        int32_t dy = ey1 - ey0;
+        int32_t dx = ex1 - ex0;
+        // Clamp extreme offscreen coordinates so 12.12 fixed point stays in range.
+        if (ex0 > 400000) ex0 = 400000; else if (ex0 < -400000) ex0 = -400000;
+        if (ex1 > 400000) ex1 = 400000; else if (ex1 < -400000) ex1 = -400000;
+        dx = ex1 - ex0;
+        PolyEdge &e = edges[edgeCount++];
+        e.y0 = ey0; e.y1 = ey1;
+        int32_t slope;
+        if (dx >= -400000 && dx <= 400000) {
+            slope = (dx * 4096) / dy; // 32-bit divide
+        } else {
+            slope = (int32_t)(((int64_t)dx << 12) / dy);
+        }
+        e.slope = slope;
+        e.baseX = ex0 * 4096 + (slope >> 1);
+        e.curX = e.baseX;
+    }
+    if (edgeCount == 0) return;
+
+    // Sort edges by starting scanline.
+    for (int i = 1; i < edgeCount; i++) {
+        PolyEdge e = edges[i];
+        int j = i - 1;
+        while (j >= 0 && edges[j].y0 > e.y0) { edges[j + 1] = edges[j]; j--; }
+        edges[j + 1] = e;
+    }
+
+    int nextEdge = 0, activeCount = 0;
+    for (int y = y0; y <= y1; y++) {
+        while (nextEdge < edgeCount && edges[nextEdge].y0 <= y) {
+            int ni = nextEdge++;
+            PolyEdge &ne = edges[ni];
+            if (ne.y1 <= y) continue;
+            if (y > ne.y0) ne.curX += ne.slope * (y - ne.y0);
+            if (activeCount < cap) active[activeCount++] = ni;
+        }
+        int cnt = 0;
+        int writeActive = 0;
+        for (int k = 0; k < activeCount; k++) {
+            int idx = active[k];
+            PolyEdge &pe = edges[idx];
+            if (pe.y1 <= y) continue;
+            active[writeActive++] = idx;
+            if (cnt < cap) xvals[cnt++] = pe.curX;
+        }
+        activeCount = writeActive;
+        if (cnt >= 2) {
+            for (int i = 1; i < cnt; i++) {
+                int32_t v = xvals[i];
+                int j = i - 1;
+                while (j >= 0 && xvals[j] > v) { xvals[j + 1] = xvals[j]; j--; }
+                xvals[j + 1] = v;
+            }
+            uint16_t *dstRow = FB_ROW(y);
+            if (a >= 255) {
+                for (int i = 0; i + 1 < cnt; i += 2) {
+                    int xl = (xvals[i] + 0xFFF) >> 12;
+                    int xr = (xvals[i + 1] + 0xFFF) >> 12;
+                    if (xl < clipL) xl = clipL;
+                    if (xr > clipR) xr = clipR;
+                    if (xl >= xr) continue;
+                    fillSpanMain(dstRow + xl, xr - xl, c555);
+                }
+            } else {
+                int ia = 256 - a;
+                for (int i = 0; i + 1 < cnt; i += 2) {
+                    int xl = (xvals[i] + 0xFFF) >> 12;
+                    int xr = (xvals[i + 1] + 0xFFF) >> 12;
+                    if (xl < clipL) xl = clipL;
+                    if (xr > clipR) xr = clipR;
+                    if (xl >= xr) continue;
+                    uint16_t *d = dstRow + xl;
+                    for (int x = xl; x < xr; x++, d++) {
+                        uint16_t dv = *d & 0x7FFF;
+                        int dr = dv & 31, dg = (dv >> 5) & 31, db = (dv >> 10) & 31;
+                        int r = (dr * ia + sr * a + 128) >> 8;
+                        int gg = (dg * ia + sg * a + 128) >> 8;
+                        int b = (db * ia + sb * a + 128) >> 8;
+                        *d = (uint16_t)(r | (gg << 5) | (b << 10) | 0x8000);
+                    }
+                }
+            }
+        }
+        for (int k = 0; k < activeCount; k++) {
+            PolyEdge &pe = edges[active[k]];
+            pe.curX += pe.slope;
+        }
+    }
+}
+
