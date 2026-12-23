@@ -42,6 +42,7 @@ struct Image {
     const uint16_t *blendB;  // optional precomputed B alpha-bias per pixel
     const uint16_t *opaqueRuns;   // color-key images: packed [start,end) opaque runs per row
     const uint32_t *opaqueRunOff; // color-key images: per-row start index into opaqueRuns
+    const uint16_t *pixelsFlip;   // color-key images: copy shifted by one pixel for aligned 4-byte reads
     uint8_t colorMode;      // 0 = normal, 1 = stolen-color transform
     uint8_t allOpaque;      // 1 = no alpha buffer and every pixel has bit 15 set
 };

@@ -140,6 +140,7 @@ bool gfxLoadImages(const char *path) {
         sImages[i].blendB = nullptr;
         sImages[i].opaqueRuns = nullptr;
         sImages[i].opaqueRunOff = nullptr;
+        sImages[i].pixelsFlip = nullptr;
         sImages[i].colorMode = 0;
         if (sImages[i].alpha != nullptr && (size_t)w * (size_t)h <= 4096) {
             size_t n = (size_t)w * (size_t)h;
@@ -186,7 +187,20 @@ bool gfxLoadImages(const char *path) {
             }
             uint32_t *runOff = (uint32_t *)malloc(((size_t)h + 1) * sizeof(uint32_t));
             uint16_t *runs = totalRuns ? (uint16_t *)malloc((size_t)totalRuns * 2 * sizeof(uint16_t)) : nullptr;
-            if (runOff && (totalRuns == 0 || runs)) {
+            bool flipImage = (i == 28);
+            size_t pixelCount = (size_t)w * (size_t)h;
+            uint16_t *flipBuf = nullptr;
+            uint16_t *flipStart = nullptr;
+            if (flipImage) {
+                flipBuf = (uint16_t *)malloc(pixelCount * 2 + 4);
+                if (flipBuf) {
+                    uintptr_t wantParity = ((uintptr_t)px & 2u) ^ 2u;
+                    flipStart = flipBuf;
+                    if (((uintptr_t)flipStart & 2u) != wantParity) flipStart++;
+                    memcpy(flipStart, px, pixelCount * 2);
+                }
+            }
+            if (runOff && (totalRuns == 0 || runs) && (!flipImage || flipStart)) {
                 uint32_t rw = 0;
                 for (int y = 0; y < h; y++) {
                     runOff[y] = rw;
@@ -203,8 +217,9 @@ bool gfxLoadImages(const char *path) {
                 runOff[h] = rw;
                 sImages[i].opaqueRuns = runs;
                 sImages[i].opaqueRunOff = runOff;
+                sImages[i].pixelsFlip = flipStart;
             } else {
-                free(runOff); free(runs);
+                free(runOff); free(runs); free(flipBuf);
             }
         }
     }
@@ -220,6 +235,7 @@ void gfxFreeImages() {
             free((void *)sImages[i].blendB);
             free((void *)sImages[i].opaqueRuns);
             free((void *)sImages[i].opaqueRunOff);
+            if (sImages[i].pixelsFlip) free((void *)((uintptr_t)sImages[i].pixelsFlip & ~(uintptr_t)3u));
         }
         free(sImages); sImages = nullptr; gImages = nullptr;
     }
@@ -1277,6 +1293,12 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "add r10, r2, r3\n\t"
         "mov r2, r1\n\t"
         "ldr r3, [r0, #8]\n\t"
+        "mov r1, #0\n\t"
+        "ldr lr, [r0, #32]\n\t"
+        "cmp lr, #0\n\t"
+        "subne lr, lr, r3\n\t"
+        "movne r1, lr\n\t"
+        "str r1, [sp, #24]\n\t"
         "ldr r5, [r0, #24]\n\t"
         "ldr r6, [r0, #28]\n\t"
         "ldr r8, [r0, #0]\n\t"
@@ -1315,6 +1337,15 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "str r6, [sp, #20]\n\t"
         "cmp r0, r1\n\t"
         "bge .Lck_row_next\n\t"
+        "ldr r4, [sp, #8]\n\t"
+        "mov r7, r4\n\t"
+        "eor lr, r4, r11\n\t"
+        "tst r9, #1\n\t"
+        "eorne lr, lr, #2\n\t"
+        "tst lr, #2\n\t"
+        "ldrne lr, [sp, #24]\n\t"
+        "addne r7, r4, lr\n\t"
+        "str r7, [sp, #28]\n\t"
         "ldr r5, [sp, #16]\n\t"
         "add r8, r5, r0, lsl #2\n\t"
         "add lr, r5, r1, lsl #2\n\t"
@@ -1331,7 +1362,7 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "cmp r12, r10\n\t"
         "movgt r12, r10\n\t"
         "sub r12, r12, r0\n\t"
-        "ldr r3, [sp, #8]\n\t"
+        "ldr r3, [sp, #28]\n\t"
         "add r3, r3, r0, lsl #1\n\t"
         "sub r0, r0, r9\n\t"
         "add r2, r11, r0, lsl #1\n\t"
@@ -1514,13 +1545,15 @@ __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void Graphic
         if (hasAlphaBuf) {
             if (!image->colorMode && image->blendRG != nullptr) {
                 for (int v = v0; v < v1; v++) {
+                    const uint16_t *srcRow = image->pixels + (sy + v) * imgW + srcX;
                     const uint32_t *biasRGRow = image->blendRG + (sy + v) * imgW + srcX;
                     const uint16_t *biasBRow = image->blendB + (sy + v) * imgW + srcX;
                     const uint8_t *aRow = image->alpha + (sy + v) * imgW + srcX;
                     uint16_t *dstRow = FB_ROW(baseDy + v) + dstX;
-                    for (int u = 0; u < count; u++, aRow++, biasRGRow++, biasBRow++, dstRow++) {
+                    for (int u = 0; u < count; u++, srcRow++, aRow++, biasRGRow++, biasBRow++, dstRow++) {
                         uint32_t a = *aRow;
                         if (a == 0) continue;
+                        if (a >= 255) { *dstRow = (uint16_t)(*srcRow | 0x8000); continue; }
                         uint32_t dv = *dstRow;
                         uint32_t ia = 256u - a;
                         uint32_t dstRG = (dv & 0x1Fu) | ((dv << 11) & 0x001F0000u);
