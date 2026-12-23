@@ -361,11 +361,12 @@ void GameRuntime::drawTextScaled(const char *str, int length, int xpos, int ypos
                 mGraphics->drawSubstring(str, 0, length, xpos + scale, ypos + scale, anchor);
                 break;
             case 3:
-                for (int i7 = 0; i7 < 4; i7++) {
-                    int i8 = i7 + 1;
-                    mGraphics->drawSubstring(str, 0, length,
-                        xpos + ((i7 & 1) * (i7 - 2)) * scale,
-                        ypos + ((i8 & 1) * (i8 - 2)) * scale, anchor);
+                for (int oy = -1; oy <= 1; oy++) {
+                    for (int ox = -1; ox <= 1; ox++) {
+                        if (ox == 0 && oy == 0) continue;
+                        mGraphics->drawSubstring(str, 0, length,
+                            xpos + ox * scale, ypos + oy * scale, anchor);
+                    }
                 }
                 break;
         }

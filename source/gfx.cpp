@@ -1,6 +1,6 @@
 #include <nds.h>
 #include "gfx.h"
-#include "font.h"
+#include "ui_font.h"
 #include "title_font.h"
 #include "ellipse_table.h"
 #include <stdio.h>
@@ -1468,6 +1468,18 @@ __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void Graphic
         int srcX = sx + u0;
         int dstX = baseDx + u0;
 
+        if (!offscreen && !hasAlphaBuf && !image->colorMode && !image->allOpaque && count <= 8) {
+            for (int v = v0; v < v1; v++) {
+                const uint16_t *srcRow = image->pixels + (sy + v) * imgW + srcX;
+                uint16_t *dstRow = FB_ROW(baseDy + v) + dstX;
+                for (int u = 0; u < count; u++) {
+                    uint16_t p = srcRow[u];
+                    if (p & 0x8000) dstRow[u] = p;
+                }
+            }
+            return;
+        }
+
         if (offscreen) {
             for (int v = v0; v < v1; v++) {
                 const uint16_t *srcRow = image->pixels + (sy + v) * imgW + srcX;
@@ -1798,17 +1810,17 @@ static inline int fontIndex(int fontId) {
 
 int gfxFontHeight(int fontId) {
     if (fontId != -1 && fontId != -2 && fontId != -3) return -1;
-    return FONT_HEIGHTS[fontIndex(fontId)];
+    return UI_FONT_HEIGHTS[fontIndex(fontId)];
 }
 
 int gfxTextWidth(int fontId, const char *s, int off, int len) {
     if (fontId != -1 && fontId != -2 && fontId != -3) return -1;
-    const FontSet *fs = FONT_SETS[fontIndex(fontId)];
+    const UiGlyph *glyphs = UI_FONT_GLYPHS[fontIndex(fontId)];
     int w = 0;
     for (int i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[off + i];
         if (c < 32 || c > 126) c = '?';
-        w += fs->glyphs[c - 32].advance;
+        w += glyphs[c - 32].advance;
     }
     return w;
 }
@@ -1886,42 +1898,69 @@ __attribute__((noinline)) void Graphics::drawRegionScaled(const Image *image, in
     }
 }
 
+static inline void titleBlendPx(uint16_t *dst, int sr, int sg, int sb, int a);
+
 void Graphics::drawSubstring(const char *str, int offset, int length, int x, int y, int anchor) {
     if (!str || length <= 0) return;
     int scale = fontScale < 1 ? 1 : fontScale;
     int baseW = gfxTextWidth(fontId, str, offset, length);
     if (baseW < 0) return;
     int w = baseW * scale;
-    const FontSet *fs = FONT_SETS[fontIndex(fontId)];
-    int h = fs->height;
+    int fi = fontIndex(fontId);
+    const UiGlyph *glyphs = UI_FONT_GLYPHS[fi];
+    int h = UI_FONT_HEIGHTS[fi];
     int px = x, py = y;
     if (anchor & G_HCENTER) px -= w / 2;
     else if (anchor & G_RIGHT) px -= w;
     if (anchor & G_VCENTER) py -= (h * scale) / 2;
     else if (anchor & G_BOTTOM) py -= h * scale;
-    int cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
+    int sr = (color >> 19) & 31, sg = (color >> 11) & 31, sb = (color >> 3) & 31;
     int cX0 = clipX, cY0 = clipY, cX1 = clipX + clipW, cY1 = clipY + clipH;
     if (offscreen) {
+        int cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
         uint32_t argb = 0xFF000000u | (cr << 16) | (cg << 8) | cb;
         for (int i = 0; i < length; i++) {
             unsigned char ch = (unsigned char)str[offset + i];
             if (ch < 32 || ch > 126) ch = '?';
-            const FontGlyph &gl = fs->glyphs[ch - 32];
-            for (int row = 0; row < h; row++) {
-                int yy = py + row * scale;
+            const UiGlyph &gl = glyphs[ch - 32];
+            int stride = (gl.w + 1) >> 1;
+            for (int row = 0; row < gl.h; row++) {
+                int yy = py + (gl.yoff + row) * scale;
                 if (yy + scale <= cY0 || yy >= cY1) continue;
-                unsigned bits = gl.rows[row];
-                if (!bits) continue;
-                uint32_t *dstRow = offscreen->argb + yy * devW;
-                while (bits) {
-                    int col = __builtin_ctz(bits);
-                    bits &= bits - 1;
-                    int xx = px + col * scale;
-                    for (int dy = 0; dy < scale; dy++) {
-                        if (yy + dy < cY0 || yy + dy >= cY1) continue;
-                        uint32_t *dr = dstRow + dy * devW;
-                        for (int dx = 0; dx < scale; dx++) {
-                            if (xx + dx >= cX0 && xx + dx < cX1) dr[xx + dx] = argb;
+                const uint8_t *rowBits = UI_FONT_DATA + gl.offset + row * stride;
+                for (int bx = 0; bx < stride; bx++) {
+                    uint8_t b = rowBits[bx];
+                    if (!b) continue;
+                    int n0 = b & 15;
+                    if (n0 == 0) { /* skip */ } else {
+                        int a = (n0 == 15 ? 255 : n0 * 17);
+                        int xx = px + (gl.xoff + bx * 2) * scale;
+                        for (int dy = 0; dy < scale; dy++) {
+                            int y2 = yy + dy;
+                            if (y2 < cY0 || y2 >= cY1) continue;
+                            uint32_t *dr = offscreen->argb + y2 * devW;
+                            for (int dx = 0; dx < scale; dx++) {
+                                int x2 = xx + dx;
+                                if (x2 < cX0 || x2 >= cX1) continue;
+                                if (a >= 255) dr[x2] = argb;
+                                else dr[x2] = blendARGB32(dr[x2], argb, a);
+                            }
+                        }
+                    }
+                    int n1 = b >> 4;
+                    if (n1) {
+                        int a = (n1 == 15 ? 255 : n1 * 17);
+                        int xx = px + (gl.xoff + bx * 2 + 1) * scale;
+                        for (int dy = 0; dy < scale; dy++) {
+                            int y2 = yy + dy;
+                            if (y2 < cY0 || y2 >= cY1) continue;
+                            uint32_t *dr = offscreen->argb + y2 * devW;
+                            for (int dx = 0; dx < scale; dx++) {
+                                int x2 = xx + dx;
+                                if (x2 < cX0 || x2 >= cX1) continue;
+                                if (a >= 255) dr[x2] = argb;
+                                else dr[x2] = blendARGB32(dr[x2], argb, a);
+                            }
                         }
                     }
                 }
@@ -1930,51 +1969,53 @@ void Graphics::drawSubstring(const char *str, int offset, int length, int x, int
         }
         return;
     }
-    uint16_t c = (uint16_t)(rgb888to555(cr, cg, cb) | 0x8000);
-    if (scale == 1) {
-        for (int i = 0; i < length; i++) {
-            unsigned char ch = (unsigned char)str[offset + i];
-            if (ch < 32 || ch > 126) ch = '?';
-            const FontGlyph &gl = fs->glyphs[ch - 32];
-            for (int row = 0; row < h; row++) {
-                int yy = py + row;
-                if (yy < cY0 || yy >= cY1) continue;
-                unsigned bits = gl.rows[row];
-                if (!bits) continue;
-                uint16_t *dstRow = FB_ROW(yy);
-                while (bits) {
-                    int col = __builtin_ctz(bits);
-                    bits &= bits - 1;
-                    int xx = px + col;
-                    if (xx < cX0 || xx >= cX1) continue;
-                    dstRow[xx] = c;
-                }
-            }
-            px += gl.advance;
-        }
-        return;
-    }
     for (int i = 0; i < length; i++) {
         unsigned char ch = (unsigned char)str[offset + i];
         if (ch < 32 || ch > 126) ch = '?';
-        const FontGlyph &gl = fs->glyphs[ch - 32];
-        for (int row = 0; row < h; row++) {
-            int yy = py + row * scale;
+        const UiGlyph &gl = glyphs[ch - 32];
+        int stride = (gl.w + 1) >> 1;
+        for (int row = 0; row < gl.h; row++) {
+            int yy = py + (gl.yoff + row) * scale;
             if (yy + scale <= cY0 || yy >= cY1) continue;
-            unsigned bits = gl.rows[row];
-            if (!bits) continue;
-            while (bits) {
-                int col = __builtin_ctz(bits);
-                bits &= bits - 1;
-                int xx = px + col * scale;
-                int xs = xx < cX0 ? cX0 : xx;
-                int xe = xx + scale > cX1 ? cX1 : xx + scale;
-                if (xs >= xe) continue;
-                int ys = yy < cY0 ? cY0 : yy;
-                int ye = yy + scale > cY1 ? cY1 : yy + scale;
-                for (int dy = ys; dy < ye; dy++) {
-                    uint16_t *dstRow = FB_ROW(dy);
-                    for (int x2 = xs; x2 < xe; x2++) dstRow[x2] = c;
+            const uint8_t *rowBits = UI_FONT_DATA + gl.offset + row * stride;
+            for (int bx = 0; bx < stride; bx++) {
+                uint8_t b = rowBits[bx];
+                if (!b) continue;
+                int baseX = px + (gl.xoff + bx * 2) * scale;
+                int n0 = b & 15;
+                if (n0) {
+                    int a = (n0 == 15 ? 255 : n0 * 17);
+                    if (scale == 1) {
+                        if (baseX >= cX0 && baseX < cX1) titleBlendPx(FB_ROW(yy) + baseX, sr, sg, sb, a);
+                    } else {
+                        for (int dy = 0; dy < scale; dy++) {
+                            int y2 = yy + dy;
+                            if (y2 < cY0 || y2 >= cY1) continue;
+                            for (int dx = 0; dx < scale; dx++) {
+                                int x2 = baseX + dx;
+                                if (x2 < cX0 || x2 >= cX1) continue;
+                                titleBlendPx(FB_ROW(y2) + x2, sr, sg, sb, a);
+                            }
+                        }
+                    }
+                }
+                int n1 = b >> 4;
+                if (n1) {
+                    int a = (n1 == 15 ? 255 : n1 * 17);
+                    int x1 = baseX + scale;
+                    if (scale == 1) {
+                        if (x1 >= cX0 && x1 < cX1) titleBlendPx(FB_ROW(yy) + x1, sr, sg, sb, a);
+                    } else {
+                        for (int dy = 0; dy < scale; dy++) {
+                            int y2 = yy + dy;
+                            if (y2 < cY0 || y2 >= cY1) continue;
+                            for (int dx = 0; dx < scale; dx++) {
+                                int x2 = x1 + dx;
+                                if (x2 < cX0 || x2 >= cX1) continue;
+                                titleBlendPx(FB_ROW(y2) + x2, sr, sg, sb, a);
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -16,7 +16,6 @@ static const uint16_t PAD_RIGHT = KEY_RIGHT;
 #undef KC_LEFT
 #undef KC_RIGHT
 #include "game.h"
-#include "font.h"
 
 void platStopMusic();
 
