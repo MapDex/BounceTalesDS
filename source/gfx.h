@@ -87,6 +87,7 @@ public:
     void drawRGB(const uint32_t *rgb, int offset, int scanlength, int x, int y, int width, int height, bool processAlpha);
     void getRGBFromOffscreen(uint32_t *dst);
     void drawRegion(const Image *image, int sx, int sy, int sw, int sh, int transform, int x, int y, int anchor);
+    void drawRegionScaled(const Image *image, int sx, int sy, int sw, int sh, int x, int y, int dw, int dh);
     void drawImage(const Image *image, int x, int y, int anchor);
     void drawSubstring(const char *str, int offset, int length, int x, int y, int anchor);
     void drawString(const char *str, int x, int y, int anchor);

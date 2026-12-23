@@ -559,7 +559,15 @@ bool BounceGame::drawUIGraphics(UILayout *ui, int type, int xpos, int ypos, int 
             int i26 = (i20 + i23) - i24;
             grp->setColor(0x644330);
             grp->fillRect(i20 + i22, i21 + s, i23 - i22, ((short)b4) - s);
-            GameRuntime::drawImageRes(i20, i21, 332);
+            {
+                const ExtSpriteDef &e332 = EXT_SPRITES[332 - 326];
+                const int16_t *subs332 = EXT_SUBS + (int)e332.subOff * 3;
+                for (int subIdx = 0; subIdx < e332.count; subIdx++) {
+                    int subMap = subs332[subIdx * 3 + 2];
+                    if (subMap == 11) continue; // logo is drawn separately at the new size/position
+                    GameRuntime::drawImageRes(i20 + subs332[subIdx * 3], i21 + subs332[subIdx * 3 + 1], subMap);
+                }
+            }
             grp->setColor(0x55270F);
             grp->drawRect(i24 + 2, i25 + 2, i26 - 4, 296);
             grp->drawRect(i24 + 3, i25 + 3, i26 - 6, 294);
@@ -570,6 +578,16 @@ bool BounceGame::drawUIGraphics(UILayout *ui, int type, int xpos, int ypos, int 
             GameRuntime::drawImageResAnchored(((i20 + i26) - 117) + 2, ((i21 + 300) - 157) + 2, 12, G_BOTTOM | G_RIGHT);
             GameRuntime::drawImageResAnchored(i24 - 5, i21 - 75, 15, G_LEFT | G_VCENTER);
             GameRuntime::drawImageResAnchored(i24 - 5, i21 + 75, 15, G_LEFT | G_VCENTER);
+            Image *logoImage = GameRuntime::getImageResource(11);
+            if (logoImage != nullptr) {
+                const int logoW = 68, logoH = 52;
+                int logoX = (GameRuntime::currentWidth - logoW) >> 1;
+                int logoY = 15;
+                grp->drawRegionScaled(logoImage,
+                    GameRuntime::getImageMapParam(11, 4), GameRuntime::getImageMapParam(11, 5),
+                    GameRuntime::getImageMapParam(11, 0), GameRuntime::getImageMapParam(11, 1),
+                    logoX, logoY, logoW, logoH);
+            }
         } else {
             drawBookFrame(i20, i21, grp);
         }

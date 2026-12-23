@@ -1458,7 +1458,41 @@ int gfxTextWidth(int fontId, const char *s, int off, int len) {
     return w;
 }
 
-__attribute__((section(".itcm.text.gfx"), noinline)) void Graphics::drawSubstring(const char *str, int offset, int length, int x, int y, int anchor) {
+__attribute__((section(".itcm.text.gfx"), noinline)) void Graphics::drawRegionScaled(const Image *image, int sx, int sy, int sw, int sh, int x, int y, int dw, int dh) {
+    if (!image || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    if (offscreen) return;
+    int cX0 = clipX, cY0 = clipY, cX1 = clipX + clipW, cY1 = clipY + clipH;
+    int imgW = image->width, imgH = image->height;
+    int xstep = (sw << 16) / dw;
+    int ystep = (sh << 16) / dh;
+    for (int dy = 0; dy < dh; dy++) {
+        int ty = y + dy;
+        if (ty < cY0 || ty >= cY1) continue;
+        int srcY = sy + ((dy * ystep) >> 16);
+        if (srcY < 0) srcY = 0;
+        if (srcY >= imgH) srcY = imgH - 1;
+        const uint16_t *srcRow = image->pixels + (size_t)srcY * imgW;
+        const uint8_t *aRow = image->alpha ? image->alpha + (size_t)srcY * imgW : nullptr;
+        uint16_t *dstRow = FB_ROW(ty);
+        for (int dx = 0; dx < dw; dx++) {
+            int tx = x + dx;
+            if (tx < cX0 || tx >= cX1) continue;
+            int srcX = sx + ((dx * xstep) >> 16);
+            if (srcX < 0 || srcX >= imgW) continue;
+            uint16_t p = srcRow[srcX];
+            int a = aRow ? aRow[srcX] : ((p & 0x8000) ? 255 : 0);
+            if (a == 0) continue;
+            uint16_t c;
+            if (image->colorMode) c = (uint16_t)(gColorLut[p & 0x7FFF] & 0x7FFF);
+            else c = (uint16_t)(p & 0x7FFF);
+            if (a >= 255) dstRow[tx] = (uint16_t)(c | 0x8000);
+            else dstRow[tx] = blendARGBTo555(dstRow[tx], c & 31, (c >> 5) & 31, (c >> 10) & 31, a);
+        }
+    }
+    (void)ystep;
+}
+
+void Graphics::drawSubstring(const char *str, int offset, int length, int x, int y, int anchor) {
     if (!str || length <= 0) return;
     int scale = fontScale < 1 ? 1 : fontScale;
     int baseW = gfxTextWidth(fontId, str, offset, length);

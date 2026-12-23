@@ -575,10 +575,10 @@ void UILayout::loadFromResource(int resId) {
 static int titleMenuElementY(int index, int count) {
     int topCount = count > 2 ? count - 2 : 0;
     if (index < topCount) {
-        if (topCount == 2) return 132 + index * 25;
-        return 140;
+        if (topCount == 2) return 67 + index * 25;
+        return 80;
     }
-    return 236 + (index - topCount) * 30;
+    return 246 + (index - topCount) * 27;
 }
 
 void UILayout::draw() {
