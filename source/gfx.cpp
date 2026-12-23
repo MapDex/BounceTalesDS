@@ -34,7 +34,6 @@ static inline uint32_t colorToARGBOpaque(uint32_t c) {
 
 static __attribute__((always_inline)) inline void fillSpanCore(uint16_t *dst, int n, uint16_t c) {
     if (n <= 0) return;
-    // c already includes bit 15 (opaque)
     if (((uintptr_t)dst) & 2) {
         *dst++ = c;
         if (--n == 0) return;
@@ -140,8 +139,9 @@ bool gfxLoadImages(const char *path) {
         sImages[i].blendB = nullptr;
         sImages[i].opaqueRuns = nullptr;
         sImages[i].opaqueRunOff = nullptr;
+        sImages[i].pixelsFlip = nullptr;
         sImages[i].colorMode = 0;
-        if (sImages[i].alpha != nullptr) {
+        if (sImages[i].alpha != nullptr && (size_t)w * (size_t)h <= 4096) {
             size_t n = (size_t)w * (size_t)h;
             uint32_t *brg = (uint32_t *)malloc(n * sizeof(uint32_t));
             uint16_t *bb = (uint16_t *)malloc(n * sizeof(uint16_t));
@@ -185,7 +185,20 @@ bool gfxLoadImages(const char *path) {
             }
             uint32_t *runOff = (uint32_t *)malloc(((size_t)h + 1) * sizeof(uint32_t));
             uint16_t *runs = totalRuns ? (uint16_t *)malloc((size_t)totalRuns * 2 * sizeof(uint16_t)) : nullptr;
-            if (runOff && (totalRuns == 0 || runs)) {
+            bool flipImage = (i == 28 || i == 30 || i == 32 || i == 40);
+            size_t pixelCount = (size_t)w * (size_t)h;
+            uint16_t *flipBuf = nullptr;
+            uint16_t *flipStart = nullptr;
+            if (flipImage) {
+                flipBuf = (uint16_t *)malloc(pixelCount * 2 + 4);
+                if (flipBuf) {
+                    uintptr_t wantParity = ((uintptr_t)px & 2u) ^ 2u;
+                    flipStart = flipBuf;
+                    if (((uintptr_t)flipStart & 2u) != wantParity) flipStart++;
+                    memcpy(flipStart, px, pixelCount * 2);
+                }
+            }
+            if (runOff && (totalRuns == 0 || runs) && (!flipImage || flipStart)) {
                 uint32_t rw = 0;
                 for (int y = 0; y < h; y++) {
                     runOff[y] = rw;
@@ -202,8 +215,9 @@ bool gfxLoadImages(const char *path) {
                 runOff[h] = rw;
                 sImages[i].opaqueRuns = runs;
                 sImages[i].opaqueRunOff = runOff;
+                sImages[i].pixelsFlip = flipStart;
             } else {
-                free(runOff); free(runs);
+                free(runOff); free(runs); free(flipBuf);
             }
         }
     }
@@ -219,6 +233,7 @@ void gfxFreeImages() {
             free((void *)sImages[i].blendB);
             free((void *)sImages[i].opaqueRuns);
             free((void *)sImages[i].opaqueRunOff);
+            if (sImages[i].pixelsFlip) free((void *)((uintptr_t)sImages[i].pixelsFlip & ~(uintptr_t)3u));
         }
         free(sImages); sImages = nullptr; gImages = nullptr;
     }
@@ -325,16 +340,17 @@ __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void Graphic
     if (y0 >= y1) return;
     uint16_t c = (uint16_t)(rgb888to555((color >> 16) & 255, (color >> 8) & 255, color & 255) | 0x8000);
     uint32_t c2 = (uint32_t)c | ((uint32_t)c << 16);
-    uint32_t *d = (uint32_t *)(gFramebuffer + (size_t)y0 * FB_STRIDE);
-    int words = (y1 - y0) * (FB_STRIDE / 2);
-    while (words >= 16) {
-        d[0] = c2; d[1] = c2; d[2] = c2; d[3] = c2;
-        d[4] = c2; d[5] = c2; d[6] = c2; d[7] = c2;
-        d[8] = c2; d[9] = c2; d[10] = c2; d[11] = c2;
-        d[12] = c2; d[13] = c2; d[14] = c2; d[15] = c2;
-        d += 16; words -= 16;
+    uint64_t c4 = (uint64_t)c2 | ((uint64_t)c2 << 32);
+    uint64_t *d = (uint64_t *)(gFramebuffer + (size_t)y0 * FB_STRIDE);
+    int qwords = (y1 - y0) * (FB_STRIDE / 4);
+    while (qwords >= 16) {
+        d[0] = c4; d[1] = c4; d[2] = c4; d[3] = c4;
+        d[4] = c4; d[5] = c4; d[6] = c4; d[7] = c4;
+        d[8] = c4; d[9] = c4; d[10] = c4; d[11] = c4;
+        d[12] = c4; d[13] = c4; d[14] = c4; d[15] = c4;
+        d += 16; qwords -= 16;
     }
-    while (words-- > 0) *d++ = c2;
+    while (qwords-- > 0) *d++ = c4;
 }
 
 void Graphics::drawRect(int x, int y, int w, int h) {
@@ -367,14 +383,13 @@ static PolyEdge sPolyEdgesFallback[1024];
 static int sPolyActiveFallback[1024];
 static int32_t sPolyXFallback[1024];
 
-// Cached full 15-bit lookup tables for straight-alpha polygon blending. The
+// Cached full 15-bit lookup table for straight-alpha polygon blending. The
 // blend result for a constant ARGB color depends only on the 15-bit source
 // pixel, so a table makes each span pixel a single lookup and store while
-// remaining bit-identical to the per-channel formula. Small multi-slot cache
-// avoids rebuilding when several translucent colors (water, softkey overlays,
-// flash effects) alternate within a frame.
-static uint16_t sAlphaPolyLut[4][32768] __attribute__((aligned(32)));
-static uint32_t sAlphaPolyLutKey[4] = {0, 0, 0, 0};
+// remaining bit-identical to the per-channel formula. A single 64 KB slot is
+// used to keep the EWRAM budget free for level and framebuffer allocations.
+static uint16_t sAlphaPolyLut[1][32768] __attribute__((aligned(32)));
+static uint32_t sAlphaPolyLutKey[1] = {0};
 static int sAlphaPolyLutNext = 0;
 
 static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void fillPolyMain(const int *xs, const int *ys, int n, uint32_t argb, Graphics *g) {
@@ -396,7 +411,7 @@ static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void 
     uint16_t *alphaLut = nullptr;
     if (a < 255) {
         uint32_t key = argb | 1u; // a > 0 already
-        for (int slot = 0; slot < 4; slot++) {
+        for (int slot = 0; slot < 1; slot++) {
             if (sAlphaPolyLutKey[slot] == key) {
                 alphaLut = sAlphaPolyLut[slot];
                 break;
@@ -404,7 +419,7 @@ static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void 
         }
         if (!alphaLut) {
             int slot = sAlphaPolyLutNext;
-            sAlphaPolyLutNext = (slot + 1) & 3;
+            sAlphaPolyLutNext = 0;
             sAlphaPolyLutKey[slot] = key;
             alphaLut = sAlphaPolyLut[slot];
             int ia = 256 - a;
@@ -629,38 +644,210 @@ static __attribute__((noinline)) void fillTriangleSlow(Graphics *g, int x1, int 
     }
 }
 
-static __attribute__((section(".itcm.text.gfx"), noinline, target("arm")))
+static __attribute__((section(".itcm.text.gfx"), naked, noinline, target("arm")))
 void fillTriSegment(int32_t xS, int32_t xLg, int32_t sS, int32_t sL,
-                     int yStart, int yEnd, int clipL, int clipR, uint16_t c555) {
-    uint16_t *row = FB_ROW(yStart);
-    int count = yEnd - yStart + 1;
-    while (count-- > 0) {
-        int32_t xL = xS < xLg ? xS : xLg;
-        int32_t xR = xS < xLg ? xLg : xS;
-        int32_t xl = (xL + 4095) >> 12;
-        int32_t xr = (xR + 4095) >> 12;
-        if (xl < clipL) xl = clipL;
-        if (xl > clipR) xl = clipR;
-        if (xr < clipL) xr = clipL;
-        if (xr > clipR) xr = clipR;
-        if (xl < xr) fillSpanCore(row + xl, xr - xl, c555);
-        xS += sS; xLg += sL; row += FB_STRIDE;
-    }
+                    int yStart, int yEnd, int clipL, int clipR, uint16_t c555) {
+    asm(
+        "push {r4-r11, lr}\n\t"
+        "mov r4, r0\n\t"
+        "mov r5, r1\n\t"
+        "mov r6, r2\n\t"
+        "mov r7, r3\n\t"
+        "ldr r2, [sp, #52]\n\t"
+        "lsl r2, r2, #16\n\t"
+        "orr r2, r2, r2, lsr #16\n\t"
+        "mov r3, r2\n\t"
+        "mov r12, r2\n\t"
+        "mov lr, r2\n\t"
+        "ldr r8, [sp, #44]\n\t"
+        "ldr r9, [sp, #48]\n\t"
+        "ldr r0, [sp, #36]\n\t"
+        "ldr r11, [sp, #40]\n\t"
+        "sub r11, r11, r0\n\t"
+        "add r11, r11, #1\n\t"
+        "ldr r10, =gFramebuffer\n\t"
+        "ldr r10, [r10]\n\t"
+        "add r10, r10, r0, lsl #9\n\t"
+        "add r10, r10, #16\n\t"
+        "add r4, r4, #0xFF0\n\t"
+        "add r4, r4, #0xF\n\t"
+        "add r5, r5, #0xFF0\n\t"
+        "add r5, r5, #0xF\n\t"
+        "cmp r11, #0\n\t"
+        "ble .Lts_done\n\t"
+        ".Lts_row_loop:\n\t"
+        "cmp r4, r5\n\t"
+        "movlt r0, r4\n\t"
+        "movge r0, r5\n\t"
+        "movlt r1, r5\n\t"
+        "movge r1, r4\n\t"
+        "asr r0, r0, #12\n\t"
+        "asr r1, r1, #12\n\t"
+        "cmp r0, r8\n\t"
+        "movlt r0, r8\n\t"
+        "cmp r1, r9\n\t"
+        "movgt r1, r9\n\t"
+        "cmp r0, r1\n\t"
+        "bge .Lts_row_next\n\t"
+        "sub r1, r1, r0\n\t"
+        "add r0, r10, r0, lsl #1\n\t"
+        "tst r0, #2\n\t"
+        "beq .Lts_dst_aligned\n\t"
+        "strh r2, [r0], #2\n\t"
+        "sub r1, r1, #1\n\t"
+        "beq .Lts_row_next\n\t"
+        ".Lts_dst_aligned:\n\t"
+        "tst r1, #1\n\t"
+        "beq .Lts_even\n\t"
+        "sub r1, r1, #1\n\t"
+        "add r0, r0, r1, lsl #1\n\t"
+        "strh r2, [r0]\n\t"
+        "sub r0, r0, r1, lsl #1\n\t"
+        ".Lts_even:\n\t"
+        "movs r1, r1, lsr #1\n\t"
+        "beq .Lts_row_next\n\t"
+        "cmp r1, #8\n\t"
+        "blt .Lts_tail4\n\t"
+        ".Lts_fill8:\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "sub r1, r1, #8\n\t"
+        "cmp r1, #8\n\t"
+        "bge .Lts_fill8\n\t"
+        ".Lts_tail4:\n\t"
+        "cmp r1, #4\n\t"
+        "blt .Lts_tail2\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "sub r1, r1, #4\n\t"
+        ".Lts_tail2:\n\t"
+        "cmp r1, #2\n\t"
+        "blt .Lts_tail1\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "sub r1, r1, #2\n\t"
+        ".Lts_tail1:\n\t"
+        "cmp r1, #1\n\t"
+        "bne .Lts_row_next\n\t"
+        "str r2, [r0]\n\t"
+        ".Lts_row_next:\n\t"
+        "add r4, r4, r6\n\t"
+        "add r5, r5, r7\n\t"
+        "add r10, r10, #512\n\t"
+        "subs r11, r11, #1\n\t"
+        "bne .Lts_row_loop\n\t"
+        ".Lts_done:\n\t"
+        "pop {r4-r11, pc}\n\t"
+        ".ltorg\n\t"
+    );
 }
 
-static __attribute__((section(".itcm.text.gfx"), noinline, target("arm")))
+static __attribute__((section(".itcm.text.gfx"), naked, noinline, target("arm")))
 void fillTriSegmentNoClip(int32_t xS, int32_t xLg, int32_t sS, int32_t sL,
                           int yStart, int yEnd, uint16_t c555) {
-    uint16_t *row = FB_ROW(yStart);
-    int count = yEnd - yStart + 1;
-    while (count-- > 0) {
-        int32_t xL, xR;
-        if (xS < xLg) { xL = xS; xR = xLg; } else { xL = xLg; xR = xS; }
-        int32_t xl = (xL + 4095) >> 12;
-        int32_t xr = (xR + 4095) >> 12;
-        if (xl < xr) fillSpanCore(row + xl, xr - xl, c555);
-        xS += sS; xLg += sL; row += FB_STRIDE;
-    }
+    asm(
+        "push {r4-r11, lr}\n\t"
+        "mov r4, r0\n\t"
+        "mov r5, r1\n\t"
+        "mov r6, r2\n\t"
+        "mov r7, r3\n\t"
+        "ldr r2, [sp, #44]\n\t"
+        "lsl r2, r2, #16\n\t"
+        "orr r2, r2, r2, lsr #16\n\t"
+        "mov r3, r2\n\t"
+        "mov r12, r2\n\t"
+        "mov lr, r2\n\t"
+        "ldr r0, [sp, #36]\n\t"
+        "ldr r11, [sp, #40]\n\t"
+        "sub r11, r11, r0\n\t"
+        "add r11, r11, #1\n\t"
+        "ldr r10, =gFramebuffer\n\t"
+        "ldr r10, [r10]\n\t"
+        "add r10, r10, r0, lsl #9\n\t"
+        "add r10, r10, #16\n\t"
+        "add r4, r4, #0xFF0\n\t"
+        "add r4, r4, #0xF\n\t"
+        "add r5, r5, #0xFF0\n\t"
+        "add r5, r5, #0xF\n\t"
+        "cmp r11, #0\n\t"
+        "ble .Ltsn_done\n\t"
+        ".Ltsn_row_loop:\n\t"
+        "cmp r4, r5\n\t"
+        "movlt r0, r4\n\t"
+        "movge r0, r5\n\t"
+        "movlt r1, r5\n\t"
+        "movge r1, r4\n\t"
+        "asr r0, r0, #12\n\t"
+        "asr r1, r1, #12\n\t"
+        "cmp r0, r1\n\t"
+        "bge .Ltsn_row_next\n\t"
+        "sub r1, r1, r0\n\t"
+        "add r0, r10, r0, lsl #1\n\t"
+        "tst r0, #2\n\t"
+        "beq .Ltsn_dst_aligned\n\t"
+        "strh r2, [r0], #2\n\t"
+        "sub r1, r1, #1\n\t"
+        "beq .Ltsn_row_next\n\t"
+        ".Ltsn_dst_aligned:\n\t"
+        "tst r1, #1\n\t"
+        "beq .Ltsn_even\n\t"
+        "sub r1, r1, #1\n\t"
+        "add r0, r0, r1, lsl #1\n\t"
+        "strh r2, [r0]\n\t"
+        "sub r0, r0, r1, lsl #1\n\t"
+        ".Ltsn_even:\n\t"
+        "movs r1, r1, lsr #1\n\t"
+        "beq .Ltsn_row_next\n\t"
+        "cmp r1, #8\n\t"
+        "blt .Ltsn_tail4\n\t"
+        ".Ltsn_fill8:\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "sub r1, r1, #8\n\t"
+        "cmp r1, #8\n\t"
+        "bge .Ltsn_fill8\n\t"
+        ".Ltsn_tail4:\n\t"
+        "cmp r1, #4\n\t"
+        "blt .Ltsn_tail2\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "sub r1, r1, #4\n\t"
+        ".Ltsn_tail2:\n\t"
+        "cmp r1, #2\n\t"
+        "blt .Ltsn_tail1\n\t"
+        "str r2, [r0], #4\n\t"
+        "str r2, [r0], #4\n\t"
+        "sub r1, r1, #2\n\t"
+        ".Ltsn_tail1:\n\t"
+        "cmp r1, #1\n\t"
+        "bne .Ltsn_row_next\n\t"
+        "str r2, [r0]\n\t"
+        ".Ltsn_row_next:\n\t"
+        "add r4, r4, r6\n\t"
+        "add r5, r5, r7\n\t"
+        "add r10, r10, #512\n\t"
+        "subs r11, r11, #1\n\t"
+        "bne .Ltsn_row_loop\n\t"
+        ".Ltsn_done:\n\t"
+        "pop {r4-r11, pc}\n\t"
+        ".ltorg\n\t"
+    );
 }
 
 static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) bool fillTriangleFast(Graphics *g, int x1, int y1, int x2, int y2, int x3, int y3) {
@@ -1020,11 +1207,12 @@ static inline uint32_t blendARGB32(uint32_t dc, uint32_t sc, int a) {
 }
 
 static inline void copyOpaqueRun(uint16_t *dst, const uint16_t *src, int len) {
+    if (len <= 0) return;
+    if (((uintptr_t)dst) & 2) {
+        *dst++ = *src++;
+        if (--len == 0) return;
+    }
     if ((((uintptr_t)src ^ (uintptr_t)dst) & 2) == 0) {
-        if (((uintptr_t)dst) & 2) {
-            *dst++ = *src++;
-            len--;
-        }
         int words = len >> 1;
         const uint32_t *s32 = (const uint32_t *)src;
         uint32_t *d32 = (uint32_t *)dst;
@@ -1035,24 +1223,168 @@ static inline void copyOpaqueRun(uint16_t *dst, const uint16_t *src, int len) {
         while (words-- > 0) *d32++ = *s32++;
         if (len & 1) *((uint16_t *)d32) = *((const uint16_t *)s32);
     } else {
-        if (((uintptr_t)dst) & 2) {
-            *dst++ = *src++;
-            len--;
+        // Destination is 4-byte aligned, source is 2 mod 4. Read aligned source
+        // words and shift the halves into aligned destination words. Leave the
+        // final <=3 pixels to scalar copies so no read crosses past the run.
+        int words = len >> 1;
+        int safe = words - 1;
+        if (safe > 0) {
+            const uint32_t *s32 = (const uint32_t *)((const uint8_t *)src - 2);
+            uint32_t *d32 = (uint32_t *)dst;
+            uint32_t prev = s32[0];
+            for (int i = 0; i < safe; i++) {
+                uint32_t cur = s32[i + 1];
+                d32[i] = (prev >> 16) | (cur << 16);
+                prev = cur;
+            }
+            dst += safe * 2;
+            src += safe * 2;
+            len -= safe * 2;
         }
-        while (len >= 4) {
-            uint32_t v0 = (uint32_t)src[0] | ((uint32_t)src[1] << 16);
-            uint32_t v1 = (uint32_t)src[2] | ((uint32_t)src[3] << 16);
-            *(uint32_t *)dst = v0;
-            *(uint32_t *)(dst + 2) = v1;
-            src += 4; dst += 4; len -= 4;
-        }
-        while (len >= 2) {
-            uint32_t v0 = (uint32_t)src[0] | ((uint32_t)src[1] << 16);
-            *(uint32_t *)dst = v0;
-            src += 2; dst += 2; len -= 2;
-        }
-        if (len) *dst = *src;
+        while (len-- > 0) *dst++ = *src++;
     }
+}
+
+static __attribute__((section(".itcm.text.gfx"), naked, noinline, target("arm")))
+void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int baseDy, int dstX, int v0, int v1) {
+    asm(
+        "push {r4-r11, lr}\n\t"
+        "sub sp, sp, #16\n\t"
+        "mov r9, r2\n\t"
+        "add r10, r2, r3\n\t"
+        "mov r2, r1\n\t"
+        "ldr r4, [r0, #8]\n\t"
+        "ldr r5, [r0, #24]\n\t"
+        "ldr r6, [r0, #28]\n\t"
+        "ldr r8, [r0, #0]\n\t"
+        "ldr r1, [r0, #32]\n\t"
+        "mov lr, #0\n\t"
+        "cmp r1, #0\n\t"
+        "subne r1, r1, r4\n\t"
+        "movne lr, r1\n\t"
+        "str lr, [sp, #8]\n\t"
+        "ldr r12, [sp, #60]\n\t"
+        "add r12, r12, r2\n\t"
+        "add r6, r6, r12, lsl #2\n\t"
+        "ldr r7, [sp, #64]\n\t"
+        "ldr r2, [sp, #60]\n\t"
+        "sub r7, r7, r2\n\t"
+        "add r7, r6, r7, lsl #2\n\t"
+        "str r7, [sp, #12]\n\t"
+        "mov r0, r12\n\t"
+        "mov r1, r8\n\t"
+        "mul r8, r1, r0\n\t"
+        "add r4, r4, r8, lsl #1\n\t"
+        "lsl r1, r1, #1\n\t"
+        "str r1, [sp, #4]\n\t"
+        "ldr r11, =gFramebuffer\n\t"
+        "ldr r11, [r11]\n\t"
+        "ldr r12, [sp, #52]\n\t"
+        "add r12, r12, r2\n\t"
+        "add r11, r11, r12, lsl #9\n\t"
+        "ldr r12, [sp, #56]\n\t"
+        "add r11, r11, r12, lsl #1\n\t"
+        "add r11, r11, #16\n\t"
+        ".Lck_row_loop:\n\t"
+        "ldr lr, [sp, #12]\n\t"
+        "cmp r6, lr\n\t"
+        "bge .Lck_done\n\t"
+        "ldr r0, [r6], #4\n\t"
+        "ldr r1, [r6]\n\t"
+        "cmp r0, r1\n\t"
+        "bge .Lck_row_next\n\t"
+        "eor lr, r4, r11\n\t"
+        "tst r9, #1\n\t"
+        "eorne lr, lr, #2\n\t"
+        "mov r7, r4\n\t"
+        "tst lr, #2\n\t"
+        "ldrne lr, [sp, #8]\n\t"
+        "addne r7, r4, lr\n\t"
+        "add r8, r5, r0, lsl #2\n\t"
+        "add lr, r5, r1, lsl #2\n\t"
+        "str lr, [sp, #0]\n\t"
+        ".Lck_run_loop:\n\t"
+        "ldrh r0, [r8], #2\n\t"
+        "ldrh r12, [r8], #2\n\t"
+        "cmp r12, r9\n\t"
+        "ble .Lck_run_next\n\t"
+        "cmp r0, r10\n\t"
+        "bge .Lck_row_next\n\t"
+        "cmp r0, r9\n\t"
+        "movlt r0, r9\n\t"
+        "cmp r12, r10\n\t"
+        "movgt r12, r10\n\t"
+        "sub r12, r12, r0\n\t"
+        "add r3, r7, r0, lsl #1\n\t"
+        "sub r0, r0, r9\n\t"
+        "add r2, r11, r0, lsl #1\n\t"
+        "tst r2, #2\n\t"
+        "beq .Lck_dst_aligned\n\t"
+        "ldrh r1, [r3], #2\n\t"
+        "strh r1, [r2], #2\n\t"
+        "subs r12, r12, #1\n\t"
+        "beq .Lck_run_next\n\t"
+        ".Lck_dst_aligned:\n\t"
+        "tst r12, #1\n\t"
+        "beq .Lck_even\n\t"
+        "sub r0, r12, #1\n\t"
+        "add r1, r3, r0, lsl #1\n\t"
+        "ldrh lr, [r1]\n\t"
+        "add r1, r2, r0, lsl #1\n\t"
+        "strh lr, [r1]\n\t"
+        "sub r12, r12, #1\n\t"
+        ".Lck_even:\n\t"
+        "movs r12, r12, lsr #1\n\t"
+        "beq .Lck_run_next\n\t"
+        "tst r3, #2\n\t"
+        "bne .Lck_shift_src\n\t"
+        "cmp r12, #2\n\t"
+        "blt .Lck_word_tail\n\t"
+        ".Lck_word_loop:\n\t"
+        "ldmia r3!, {r0, r1}\n\t"
+        "stmia r2!, {r0, r1}\n\t"
+        "subs r12, r12, #2\n\t"
+        "cmp r12, #2\n\t"
+        "bge .Lck_word_loop\n\t"
+        ".Lck_word_tail:\n\t"
+        "tst r12, #1\n\t"
+        "ldrne r0, [r3]\n\t"
+        "strne r0, [r2]\n\t"
+        "b .Lck_run_next\n\t"
+        ".Lck_shift_src:\n\t"
+        "sub r0, r3, #2\n\t"
+        "ldr r1, [r0]\n\t"
+        "sub r12, r12, #1\n\t"
+        "cmp r12, #0\n\t"
+        "ble .Lck_shift_last\n\t"
+        ".Lck_shift_loop:\n\t"
+        "add r0, r0, #4\n\t"
+        "ldr r7, [r0]\n\t"
+        "mov lr, r1, lsr #16\n\t"
+        "orr lr, lr, r7, lsl #16\n\t"
+        "str lr, [r2], #4\n\t"
+        "mov r1, r7\n\t"
+        "subs r12, r12, #1\n\t"
+        "bne .Lck_shift_loop\n\t"
+        ".Lck_shift_last:\n\t"
+        "ldrh lr, [r0, #2]\n\t"
+        "ldrh r7, [r0, #4]\n\t"
+        "orr lr, lr, r7, lsl #16\n\t"
+        "str lr, [r2], #4\n\t"
+        ".Lck_run_next:\n\t"
+        "ldr lr, [sp, #0]\n\t"
+        "cmp r8, lr\n\t"
+        "blt .Lck_run_loop\n\t"
+        ".Lck_row_next:\n\t"
+        "ldr lr, [sp, #4]\n\t"
+        "add r4, r4, lr\n\t"
+        "add r11, r11, #512\n\t"
+        "b .Lck_row_loop\n\t"
+        ".Lck_done:\n\t"
+        "add sp, sp, #16\n\t"
+        "pop {r4-r11, pc}\n\t"
+        ".ltorg\n\t"
+    );
 }
 
 __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void Graphics::drawRegion(const Image *image, int sx, int sy, int sw, int sh, int transform, int x, int y, int anchor) {
@@ -1231,25 +1563,7 @@ __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void Graphic
         } else {
             // Color-keyed (bit 15) transparency: process 32-bit pixel pairs when possible.
             if (image->opaqueRuns != nullptr) {
-                const uint16_t *srcPix = image->pixels;
-                const uint16_t *runs = image->opaqueRuns;
-                const uint32_t *runOff = image->opaqueRunOff;
-                int visStart = srcX, visEnd = srcX + count;
-                for (int v = v0; v < v1; v++) {
-                    int srow = sy + v;
-                    uint32_t rb = runOff[srow], re = runOff[srow + 1];
-                    if (rb >= re) continue;
-                    const uint16_t *srcBase = srcPix + (size_t)srow * (size_t)imgW;
-                    uint16_t *dstBase = FB_ROW(baseDy + v) + dstX;
-                    for (uint32_t k = rb; k < re; k++) {
-                        int rs = runs[k * 2], rp = runs[k * 2 + 1];
-                        if (rp <= visStart) continue;
-                        if (rs >= visEnd) break;
-                        int a = rs > visStart ? rs : visStart;
-                        int b = rp < visEnd ? rp : visEnd;
-                        copyOpaqueRun(dstBase + (a - srcX), srcBase + a, b - a);
-                    }
-                }
+                drawColorKeyRuns(image, sy, srcX, count, baseDy, dstX, v0, v1);
             } else {
                 for (int v = v0; v < v1; v++) {
                     const uint16_t *srcRow = image->pixels + (sy + v) * imgW + srcX;
