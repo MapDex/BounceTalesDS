@@ -57,6 +57,7 @@ public:
     int clipX, clipY, clipW, clipH;
     uint32_t color;   // 0xAARRGGBB
     int fontId;       // -1 italic, -2 bold, -3 plain
+    int fontScale;    // bitmap font output scale (1 = normal)
     OffscreenTarget *offscreen;
     int devW, devH;
 
@@ -91,6 +92,8 @@ public:
     void drawString(const char *str, int x, int y, int anchor);
 
     void setFont(int id) { fontId = id; }
+    void setFontScale(int scale) { fontScale = scale; }
+    int getFontScale() const { return fontScale; }
 };
 
 // Main logical 240x320 framebuffer, DS RGB555 format with bit15 (opaque) set.

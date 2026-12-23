@@ -1054,6 +1054,7 @@ public:
     static int getStrRenderWidth(int fontId, const std::string& str, int off, int len);
     static PreparedLines prepareStringLines(const std::string& str, int maxWidth, int fontId, bool b, int n3, int n4, bool dynamicWidth);
     static void drawText(const char *str, int length, int xpos, int ypos, int flags);
+    static void drawTextScaled(const char *str, int length, int xpos, int ypos, int flags, int scale);
     static int getImgResIdx(int imgMapIdx);
     static Image *getImageResource(int i);
     static int getImageMapParam(int mapId, int paramId);

@@ -331,7 +331,12 @@ PreparedLines GameRuntime::prepareStringLines(const std::string& str, int maxWid
 }
 
 void GameRuntime::drawText(const char *str, int length, int xpos, int ypos, int flags) {
+    drawTextScaled(str, length, xpos, ypos, flags, 1);
+}
+
+void GameRuntime::drawTextScaled(const char *str, int length, int xpos, int ypos, int flags, int scale) {
     if (!str) return;
+    if (scale < 1) scale = 1;
     int fontIndex;
     switch (currentFont) {
         case -1: fontIndex = 0; break;
@@ -343,28 +348,31 @@ void GameRuntime::drawText(const char *str, int length, int xpos, int ypos, int 
     int anchor;
     if ((flags & 2) == 2) {
         anchor = (flags & ~2) | 16;
-        ypos -= getFontHeight(currentFont) / 2;
+        ypos -= (getFontHeight(currentFont) * scale) / 2;
     } else {
         anchor = flags;
     }
     mGraphics->setFont(currentFont);
+    mGraphics->setFontScale(scale);
     if (textShadowType != 1) {
         mGraphics->setColor((uint32_t)textColors[1]);
         switch (textShadowType) {
             case 2:
-                mGraphics->drawSubstring(str, 0, length, xpos + 1, ypos + 1, anchor);
+                mGraphics->drawSubstring(str, 0, length, xpos + scale, ypos + scale, anchor);
                 break;
             case 3:
                 for (int i7 = 0; i7 < 4; i7++) {
                     int i8 = i7 + 1;
                     mGraphics->drawSubstring(str, 0, length,
-                        xpos + ((i7 & 1) * (i7 - 2)), ypos + ((i8 & 1) * (i8 - 2)), anchor);
+                        xpos + ((i7 & 1) * (i7 - 2)) * scale,
+                        ypos + ((i8 & 1) * (i8 - 2)) * scale, anchor);
                 }
                 break;
         }
     }
     mGraphics->setColor((uint32_t)textColors[0]);
     mGraphics->drawSubstring(str, 0, length, xpos, ypos, anchor);
+    mGraphics->setFontScale(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -509,7 +517,7 @@ __attribute__((section(".itcm.text.runtime"), noinline)) void GameRuntime::drawI
     }
 }
 
-__attribute__((section(".itcm.text.runtime"), noinline)) void GameRuntime::drawImageResAnchored(int x, int y, int mapId, int anchor) {
+void GameRuntime::drawImageResAnchored(int x, int y, int mapId, int anchor) {
     int adjustX = x + getImageMapParam(mapId, 2);
     int adjustY = getImageMapParam(mapId, 3) + y;
     if ((anchor & G_HCENTER) != 0) adjustX -= getImageMapParam(mapId, 0) / 2;

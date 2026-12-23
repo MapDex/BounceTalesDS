@@ -572,8 +572,53 @@ void UILayout::loadFromResource(int resId) {
     }
 }
 
+static int titleMenuElementY(int index, int count) {
+    int topCount = count > 2 ? count - 2 : 0;
+    if (index < topCount) {
+        if (topCount == 2) return 132 + index * 25;
+        return 140;
+    }
+    return 236 + (index - topCount) * 30;
+}
+
 void UILayout::draw() {
     Graphics *grp = GameRuntime::getGraphicsObj();
+    if (uiID == SCENE_MENU_TITLE) {
+        int width = GameRuntime::currentWidth;
+        int height = GameRuntime::currentHeight;
+        grp->setClip(0, 0, width, height);
+        BounceGame::drawUIGraphics(this, 1, 0, 0, width, height);
+        grp->setClip(0, 0, width, height);
+        const int scale = 2;
+        const int centerX = width >> 1;
+        int count = (int)elements.size();
+        for (int i = 0; i < count; i++) {
+            UIElement *elem = elements[i];
+            if (elem == nullptr || elem->label == nullptr || !elem->hasAction()) continue;
+            const std::string &text = elem->label->rawText;
+            int len = (int)text.size();
+            int y = titleMenuElementY(i, count);
+            GameRuntime::setTextStyle(elem->label->fontId, elem->label->shadowType);
+            GameRuntime::setTextColor(0, elem->getColor(i == selectedElemIdx));
+            GameRuntime::setTextColor(1, elem->getAttribute(UIElement::FONT_SHADOW_COLOR));
+            GameRuntime::drawTextScaled(text.c_str(), len, centerX, y, G_HCENTER | G_TOP, scale);
+        }
+        if (selectedElemIdx >= 0 && selectedElemIdx < count) {
+            UIElement *elem = elements[selectedElemIdx];
+            if (elem != nullptr && elem->label != nullptr) {
+                int len = (int)elem->label->rawText.size();
+                int textW = GameRuntime::getStrRenderWidth(elem->label->fontId, elem->label->rawText, 0, len);
+                int labelW = textW * scale;
+                int labelH = GameRuntime::getFontHeight(elem->label->fontId) * scale;
+                int labelX = centerX - labelW / 2;
+                int labelY = titleMenuElementY(selectedElemIdx, count);
+                grp->setClip(labelX, labelY, labelW, labelH);
+                BounceGame::drawUIGraphics(this, 10, labelX, labelY, labelW, labelH);
+                grp->setClip(0, 0, width, height);
+            }
+        }
+        return;
+    }
     int contentH = getLayoutVDim(2);
     int lytX, lytY;
     if (getAttribute(ANCHOR_CENTER) == 64) {

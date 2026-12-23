@@ -240,6 +240,7 @@ void Graphics::resetMain() {
     clipX = 0; clipY = 0; clipW = SCREEN_W; clipH = FB_HEIGHT;
     color = 0xFFFFFFFFu;
     fontId = -3;
+    fontScale = 1;
 }
 
 void Graphics::resetOffscreen(OffscreenTarget *t) {
@@ -248,6 +249,7 @@ void Graphics::resetOffscreen(OffscreenTarget *t) {
     clipX = 0; clipY = 0; clipW = devW; clipH = devH;
     color = 0xFFFFFFFFu;
     fontId = -3;
+    fontScale = 1;
 }
 
 void Graphics::setColor(uint32_t argb) { color = argb; }
@@ -1458,15 +1460,17 @@ int gfxTextWidth(int fontId, const char *s, int off, int len) {
 
 __attribute__((section(".itcm.text.gfx"), noinline)) void Graphics::drawSubstring(const char *str, int offset, int length, int x, int y, int anchor) {
     if (!str || length <= 0) return;
-    int w = gfxTextWidth(fontId, str, offset, length);
-    if (w < 0) return;
+    int scale = fontScale < 1 ? 1 : fontScale;
+    int baseW = gfxTextWidth(fontId, str, offset, length);
+    if (baseW < 0) return;
+    int w = baseW * scale;
     const FontSet *fs = FONT_SETS[fontIndex(fontId)];
     int h = fs->height;
     int px = x, py = y;
     if (anchor & G_HCENTER) px -= w / 2;
     else if (anchor & G_RIGHT) px -= w;
-    if (anchor & G_VCENTER) py -= h / 2;
-    else if (anchor & G_BOTTOM) py -= h;
+    if (anchor & G_VCENTER) py -= (h * scale) / 2;
+    else if (anchor & G_BOTTOM) py -= h * scale;
     int cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
     int cX0 = clipX, cY0 = clipY, cX1 = clipX + clipW, cY1 = clipY + clipH;
     if (offscreen) {
@@ -1476,43 +1480,77 @@ __attribute__((section(".itcm.text.gfx"), noinline)) void Graphics::drawSubstrin
             if (ch < 32 || ch > 126) ch = '?';
             const FontGlyph &gl = fs->glyphs[ch - 32];
             for (int row = 0; row < h; row++) {
-                int yy = py + row;
-                if (yy < cY0 || yy >= cY1) continue;
+                int yy = py + row * scale;
+                if (yy + scale <= cY0 || yy >= cY1) continue;
                 unsigned bits = gl.rows[row];
                 if (!bits) continue;
                 uint32_t *dstRow = offscreen->argb + yy * devW;
                 while (bits) {
                     int col = __builtin_ctz(bits);
                     bits &= bits - 1;
+                    int xx = px + col * scale;
+                    for (int dy = 0; dy < scale; dy++) {
+                        if (yy + dy < cY0 || yy + dy >= cY1) continue;
+                        uint32_t *dr = dstRow + dy * devW;
+                        for (int dx = 0; dx < scale; dx++) {
+                            if (xx + dx >= cX0 && xx + dx < cX1) dr[xx + dx] = argb;
+                        }
+                    }
+                }
+            }
+            px += gl.advance * scale;
+        }
+        return;
+    }
+    uint16_t c = (uint16_t)(rgb888to555(cr, cg, cb) | 0x8000);
+    if (scale == 1) {
+        for (int i = 0; i < length; i++) {
+            unsigned char ch = (unsigned char)str[offset + i];
+            if (ch < 32 || ch > 126) ch = '?';
+            const FontGlyph &gl = fs->glyphs[ch - 32];
+            for (int row = 0; row < h; row++) {
+                int yy = py + row;
+                if (yy < cY0 || yy >= cY1) continue;
+                unsigned bits = gl.rows[row];
+                if (!bits) continue;
+                uint16_t *dstRow = FB_ROW(yy);
+                while (bits) {
+                    int col = __builtin_ctz(bits);
+                    bits &= bits - 1;
                     int xx = px + col;
                     if (xx < cX0 || xx >= cX1) continue;
-                    dstRow[xx] = argb;
+                    dstRow[xx] = c;
                 }
             }
             px += gl.advance;
         }
         return;
     }
-    uint16_t c = (uint16_t)(rgb888to555(cr, cg, cb) | 0x8000);
     for (int i = 0; i < length; i++) {
         unsigned char ch = (unsigned char)str[offset + i];
         if (ch < 32 || ch > 126) ch = '?';
         const FontGlyph &gl = fs->glyphs[ch - 32];
         for (int row = 0; row < h; row++) {
-            int yy = py + row;
-            if (yy < cY0 || yy >= cY1) continue;
+            int yy = py + row * scale;
+            if (yy + scale <= cY0 || yy >= cY1) continue;
             unsigned bits = gl.rows[row];
             if (!bits) continue;
-            uint16_t *dstRow = FB_ROW(yy);
             while (bits) {
                 int col = __builtin_ctz(bits);
                 bits &= bits - 1;
-                int xx = px + col;
-                if (xx < cX0 || xx >= cX1) continue;
-                dstRow[xx] = c;
+                int xx = px + col * scale;
+                int xs = xx < cX0 ? cX0 : xx;
+                int xe = xx + scale > cX1 ? cX1 : xx + scale;
+                if (xs >= xe) continue;
+                int ys = yy < cY0 ? cY0 : yy;
+                int ye = yy + scale > cY1 ? cY1 : yy + scale;
+                for (int dy = ys; dy < ye; dy++) {
+                    uint16_t *dstRow = FB_ROW(dy);
+                    for (int x2 = xs; x2 < xe; x2++) dstRow[x2] = c;
+                }
             }
         }
-        px += gl.advance;
+        px += gl.advance * scale;
     }
 }
 
