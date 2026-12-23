@@ -463,6 +463,8 @@ public:
     int vertexCount = 0;
     int *xbuf_transformed = nullptr;
     int *ybuf_transformed = nullptr;
+    int *edgeData = nullptr; // per-edge [normX,normY]
+    int *edgeBBox = nullptr; // per-edge [minX,minY,maxX,maxY]
 
     GeometryObject();
     void initialize() override;

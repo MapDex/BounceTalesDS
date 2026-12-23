@@ -221,9 +221,7 @@ __attribute__((section(".itcm.text.bounce"), noinline)) void BounceObject::check
         GameObject *other = startNode;
         while (other != nullptr) {
             int8_t otherType = other->getObjType();
-            if (otherType != GeometryObject::TYPEID && otherType != WaterObject::TYPEID &&
-                otherType != CannonObject::TYPEID && otherType != TrampolineObject::TYPEID &&
-                otherType != EggObject::TYPEID && otherType != EnemyObject::TYPEID) {
+            if (otherType != GeometryObject::TYPEID && (otherType < WaterObject::TYPEID || otherType > EnemyObject::TYPEID)) {
                 other = other->getNextNodeDescendToChildren(startNode);
                 continue;
             }
@@ -264,16 +262,31 @@ __attribute__((section(".itcm.text.bounce"), noinline)) void BounceObject::check
                         bool z2 = false;
                         int moveX = 0, moveY = 0, moveLength = 0, i27 = 0, sinMove = 0;
                         int vertCount = geom->getVertexCount() - 1;
+                        const int *edgeData = geom->edgeData;
+                        const int *edgeBBox = geom->edgeBBox;
                         for (int vertIdx = 0; vertIdx < vertCount; vertIdx++) {
-                            int x1 = geom->xCoordBuffer[vertIdx];
-                            int y1 = geom->yCoordBuffer[vertIdx];
-                            int x2 = geom->xCoordBuffer[vertIdx + 1];
-                            int y2 = geom->yCoordBuffer[vertIdx + 1];
-                            if (x1 > x2) { xmax = x1; xmin = x2; } else { xmax = x2; xmin = x1; }
-                            if (y1 > y2) { ymax = y1; ymin = y2; } else { ymax = y2; ymin = y1; }
+                            int eMinX, eMinY, eMaxX, eMaxY;
+                            if (edgeBBox) {
+                                const int *b = edgeBBox + vertIdx * 4;
+                                eMinX = b[0]; eMinY = b[1]; eMaxX = b[2]; eMaxY = b[3];
+                            } else {
+                                int x1 = geom->xCoordBuffer[vertIdx];
+                                int y1 = geom->yCoordBuffer[vertIdx];
+                                int x2 = geom->xCoordBuffer[vertIdx + 1];
+                                int y2 = geom->yCoordBuffer[vertIdx + 1];
+                                if (x1 > x2) { xmax = x1; xmin = x2; } else { xmax = x2; xmin = x1; }
+                                if (y1 > y2) { ymax = y1; ymin = y2; } else { ymax = y2; ymin = y1; }
+                                eMinX = xmin; eMinY = ymin; eMaxX = xmax; eMaxY = ymax;
+                            }
                             bool z = z2;
                             cosMove = i27;
-                            if (aabbIntersects(xmin, ymin, xmax, ymax, collAABBMinX, collAABBMinY, collAABBMaxX, collAABBMaxY)) {
+                            if (aabbIntersects(eMinX, eMinY, eMaxX, eMaxY, collAABBMinX, collAABBMinY, collAABBMaxX, collAABBMaxY)) {
+                                int x1 = geom->xCoordBuffer[vertIdx];
+                                int y1 = geom->yCoordBuffer[vertIdx];
+                                int x2 = geom->xCoordBuffer[vertIdx + 1];
+                                int y2 = geom->yCoordBuffer[vertIdx + 1];
+                                int lineYDim = y1 - y2;
+                                int lineXDimNeg = x2 - x1;
                                 if (!z2) {
                                     z = true;
                                     moveX = newXRelToOther - xRelToOther;
@@ -289,17 +302,26 @@ __attribute__((section(".itcm.text.bounce"), noinline)) void BounceObject::check
                                     cosMove = i27;
                                     z = z2;
                                 }
-                                int lineYDim = y1 - y2;
-                                int lineXDimNeg = x2 - x1;
                                 if (((int64_t)moveX * lineYDim) + ((int64_t)moveY * lineXDimNeg) < 0) {
-                                    int polygonLineLength = (int)fastIsqrt64((uint64_t)((int64_t)lineYDim * lineYDim + (int64_t)lineXDimNeg * lineXDimNeg));
-                                    if (polygonLineLength != 0) {
-                                        int ballRadiusSizedNormalVectorX = (int)((((int64_t)lineYDim * BALL_DIMENS[ballForme]) << 16) / polygonLineLength);
-                                        int ballRadiusSizedNormalVectorY = (int)((((int64_t)lineXDimNeg * BALL_DIMENS[ballForme]) << 16) / polygonLineLength);
-                                        int radiusFromX1 = x1 + ballRadiusSizedNormalVectorX;
-                                        int radiusFromY1 = y1 + ballRadiusSizedNormalVectorY;
-                                        int radiusFromX2 = x2 + ballRadiusSizedNormalVectorX;
-                                        int radiusFromY2 = y2 + ballRadiusSizedNormalVectorY;
+                                    int normX = 0, normY = 0;
+                                    bool hasNormals = false;
+                                    if (edgeData) {
+                                        const int *e = edgeData + vertIdx * 2;
+                                        normX = e[0]; normY = e[1];
+                                        hasNormals = (normX != 0 || normY != 0);
+                                    } else {
+                                        int polygonLineLength = (int)fastIsqrt64((uint64_t)((int64_t)lineYDim * lineYDim + (int64_t)lineXDimNeg * lineXDimNeg));
+                                        if (polygonLineLength != 0) {
+                                            normX = (int)((((int64_t)lineYDim * BALL_DIMENS[ballForme]) << 16) / polygonLineLength);
+                                            normY = (int)((((int64_t)lineXDimNeg * BALL_DIMENS[ballForme]) << 16) / polygonLineLength);
+                                            hasNormals = true;
+                                        }
+                                    }
+                                    if (hasNormals) {
+                                        int radiusFromX1 = x1 + normX;
+                                        int radiusFromY1 = y1 + normY;
+                                        int radiusFromX2 = x2 + normX;
+                                        int radiusFromY2 = y2 + normY;
                                         if (vectorIntersectLine(xRelToOther, yRelToOther, moveX, moveY,
                                                                 radiusFromX1, radiusFromY1, radiusFromX2, radiusFromY2, ballRadiusSquared)) {
                                             registCollPoint(geom, collisionWeight, xChange, yChange, lineYDim, lineXDimNeg, reverseCollision);

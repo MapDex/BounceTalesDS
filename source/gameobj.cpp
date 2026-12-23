@@ -2,6 +2,7 @@
 #include "gfx_tables.h"
 #include <math.h>
 #include <string.h>
+#include "fastmath.h"
 
 // ---------------------------------------------------------------------------
 // GameObject
@@ -547,6 +548,35 @@ void GeometryObject::initialize() {
         if (xCoordBuffer[i] > bboxMaxX) bboxMaxX = xCoordBuffer[i];
         if (yCoordBuffer[i] < bboxMinY) bboxMinY = yCoordBuffer[i];
         if (yCoordBuffer[i] > bboxMaxY) bboxMaxY = yCoordBuffer[i];
+    }
+    int edgeCount = vertexCount > 1 ? vertexCount - 1 : 0;
+    edgeData = edgeCount > 0 ? (int *)arenaAlloc(sizeof(int) * 2 * edgeCount) : nullptr;
+    edgeBBox = edgeCount > 0 ? (int *)arenaAlloc(sizeof(int) * 4 * edgeCount) : nullptr;
+    if (edgeData && edgeBBox) {
+        const int ballDiam = BounceObject::BALL_DIMENS[0];
+        for (int i = 0; i < edgeCount; i++) {
+            int x1 = xCoordBuffer[i], y1 = yCoordBuffer[i];
+            int x2 = xCoordBuffer[i + 1], y2 = yCoordBuffer[i + 1];
+            int minX = x1 > x2 ? x2 : x1;
+            int maxX = x1 > x2 ? x1 : x2;
+            int minY = y1 > y2 ? y2 : y1;
+            int maxY = y1 > y2 ? y1 : y2;
+            int lineYDim = y1 - y2;
+            int lineXDimNeg = x2 - x1;
+            int polygonLineLength = (int)fastIsqrt64((uint64_t)((int64_t)lineYDim * lineYDim + (int64_t)lineXDimNeg * lineXDimNeg));
+            int normX = 0, normY = 0;
+            if (polygonLineLength != 0) {
+                normX = (int)((((int64_t)lineYDim * ballDiam) << 16) / polygonLineLength);
+                normY = (int)((((int64_t)lineXDimNeg * ballDiam) << 16) / polygonLineLength);
+            }
+            int *b = edgeBBox + i * 4;
+            b[0] = minX; b[1] = minY; b[2] = maxX; b[3] = maxY;
+            int *e = edgeData + i * 2;
+            e[0] = normX; e[1] = normY;
+        }
+    } else {
+        edgeData = nullptr;
+        edgeBBox = nullptr;
     }
 }
 

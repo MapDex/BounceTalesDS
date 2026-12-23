@@ -115,9 +115,11 @@ static mm_word audioStreamCallback(mm_word length, mm_addr dest, mm_stream_forma
     uint32_t avail = sRingHead - sRingTail;
     uint32_t toCopy = bytes < avail ? bytes : avail;
     uint32_t tail = sRingTail;
-    for (uint32_t i = 0; i < toCopy; i++) {
-        out[i] = sRing[(tail + i) & AUDIO_RING_MASK];
-    }
+    uint32_t idx = tail & AUDIO_RING_MASK;
+    uint32_t first = AUDIO_RING_SIZE - idx;
+    if (first > toCopy) first = toCopy;
+    if (first > 0) memcpy(out, sRing + idx, first);
+    if (toCopy > first) memcpy(out + first, sRing, toCopy - first);
     if (toCopy < bytes) memset(out + toCopy, 0, bytes - toCopy);
     sRingTail = tail + toCopy;
     sConsumedBytes += toCopy;
@@ -154,7 +156,11 @@ static void audioRingRefill() {
             sFilePos += (uint32_t)got;
         }
         uint32_t head = sRingHead;
-        for (size_t i = 0; i < want; i++) sRing[(head + i) & AUDIO_RING_MASK] = tmp[i];
+        uint32_t idx = head & AUDIO_RING_MASK;
+        uint32_t first = AUDIO_RING_SIZE - idx;
+        if (first > want) first = (uint32_t)want;
+        memcpy(sRing + idx, tmp, first);
+        if (want > first) memcpy(sRing, tmp + first, (uint32_t)want - first);
         sRingHead = head + (uint32_t)want;
     }
 }
@@ -341,11 +347,15 @@ static void processInputEvents() {
     uint32_t cur = readMappedKeyMask();
     uint32_t pressed = cur & ~sPrevKeyMask;
     uint32_t released = sPrevKeyMask & ~cur;
-    for (int code = 0; code < 32; code++) {
-        if (released & (1u << code)) GameRuntime::onKeyEvent(code, GameRuntime::KEYEVENT_FLAG_RELEASE);
+    while (released) {
+        int code = __builtin_ctz(released);
+        released &= released - 1;
+        GameRuntime::onKeyEvent(code, GameRuntime::KEYEVENT_FLAG_RELEASE);
     }
-    for (int code = 0; code < 32; code++) {
-        if (pressed & (1u << code)) GameRuntime::onKeyEvent(code, GameRuntime::KEYEVENT_FLAG_PRESS);
+    while (pressed) {
+        int code = __builtin_ctz(pressed);
+        pressed &= pressed - 1;
+        GameRuntime::onKeyEvent(code, GameRuntime::KEYEVENT_FLAG_PRESS);
     }
     sPrevKeyMask = cur;
 }
