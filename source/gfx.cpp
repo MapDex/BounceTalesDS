@@ -139,7 +139,6 @@ bool gfxLoadImages(const char *path) {
         sImages[i].blendB = nullptr;
         sImages[i].opaqueRuns = nullptr;
         sImages[i].opaqueRunOff = nullptr;
-        sImages[i].pixelsFlip = nullptr;
         sImages[i].colorMode = 0;
         if (sImages[i].alpha != nullptr && (size_t)w * (size_t)h <= 4096) {
             size_t n = (size_t)w * (size_t)h;
@@ -171,7 +170,8 @@ bool gfxLoadImages(const char *path) {
             }
         }
         sImages[i].allOpaque = opaque;
-        if (!opaque && sImages[i].alpha == nullptr && h > 0) {
+        bool hotKeyImage = (i == 28 || i == 29 || i == 30 || i == 32 || i == 33 || i == 40 || i == 45);
+        if (hotKeyImage && !opaque && sImages[i].alpha == nullptr && h > 0) {
             const uint16_t *px = sImages[i].pixels;
             uint32_t totalRuns = 0;
             for (int y = 0; y < h; y++) {
@@ -185,20 +185,7 @@ bool gfxLoadImages(const char *path) {
             }
             uint32_t *runOff = (uint32_t *)malloc(((size_t)h + 1) * sizeof(uint32_t));
             uint16_t *runs = totalRuns ? (uint16_t *)malloc((size_t)totalRuns * 2 * sizeof(uint16_t)) : nullptr;
-            bool flipImage = (i == 28 || i == 30 || i == 32 || i == 40);
-            size_t pixelCount = (size_t)w * (size_t)h;
-            uint16_t *flipBuf = nullptr;
-            uint16_t *flipStart = nullptr;
-            if (flipImage) {
-                flipBuf = (uint16_t *)malloc(pixelCount * 2 + 4);
-                if (flipBuf) {
-                    uintptr_t wantParity = ((uintptr_t)px & 2u) ^ 2u;
-                    flipStart = flipBuf;
-                    if (((uintptr_t)flipStart & 2u) != wantParity) flipStart++;
-                    memcpy(flipStart, px, pixelCount * 2);
-                }
-            }
-            if (runOff && (totalRuns == 0 || runs) && (!flipImage || flipStart)) {
+            if (runOff && (totalRuns == 0 || runs)) {
                 uint32_t rw = 0;
                 for (int y = 0; y < h; y++) {
                     runOff[y] = rw;
@@ -215,9 +202,8 @@ bool gfxLoadImages(const char *path) {
                 runOff[h] = rw;
                 sImages[i].opaqueRuns = runs;
                 sImages[i].opaqueRunOff = runOff;
-                sImages[i].pixelsFlip = flipStart;
             } else {
-                free(runOff); free(runs); free(flipBuf);
+                free(runOff); free(runs);
             }
         }
     }
@@ -233,7 +219,6 @@ void gfxFreeImages() {
             free((void *)sImages[i].blendB);
             free((void *)sImages[i].opaqueRuns);
             free((void *)sImages[i].opaqueRunOff);
-            if (sImages[i].pixelsFlip) free((void *)((uintptr_t)sImages[i].pixelsFlip & ~(uintptr_t)3u));
         }
         free(sImages); sImages = nullptr; gImages = nullptr;
     }
@@ -1257,12 +1242,6 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "ldr r5, [r0, #24]\n\t"
         "ldr r6, [r0, #28]\n\t"
         "ldr r8, [r0, #0]\n\t"
-        "ldr r1, [r0, #32]\n\t"
-        "mov lr, #0\n\t"
-        "cmp r1, #0\n\t"
-        "subne r1, r1, r4\n\t"
-        "movne lr, r1\n\t"
-        "str lr, [sp, #8]\n\t"
         "ldr r12, [sp, #60]\n\t"
         "add r12, r12, r2\n\t"
         "add r6, r6, r12, lsl #2\n\t"
@@ -1293,13 +1272,6 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "ldr r1, [r6]\n\t"
         "cmp r0, r1\n\t"
         "bge .Lck_row_next\n\t"
-        "eor lr, r4, r11\n\t"
-        "tst r9, #1\n\t"
-        "eorne lr, lr, #2\n\t"
-        "mov r7, r4\n\t"
-        "tst lr, #2\n\t"
-        "ldrne lr, [sp, #8]\n\t"
-        "addne r7, r4, lr\n\t"
         "add r8, r5, r0, lsl #2\n\t"
         "add lr, r5, r1, lsl #2\n\t"
         "str lr, [sp, #0]\n\t"
@@ -1315,7 +1287,7 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "cmp r12, r10\n\t"
         "movgt r12, r10\n\t"
         "sub r12, r12, r0\n\t"
-        "add r3, r7, r0, lsl #1\n\t"
+        "add r3, r4, r0, lsl #1\n\t"
         "sub r0, r0, r9\n\t"
         "add r2, r11, r0, lsl #1\n\t"
         "tst r2, #2\n\t"
