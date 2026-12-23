@@ -389,7 +389,7 @@ void fillAlphaSpanLut(uint16_t *dst, int pixels, const uint16_t *lut) {
         "beq .Lfl_done\n\t"
         ".Lfl_aligned:\n\t"
         "and lr, r1, #1\n\t"
-        "mov r1, r1, lsr #1\n\t"
+        "movs r1, r1, lsr #1\n\t"
         "beq .Lfl_tailhalf\n\t"
         "cmp r1, #4\n\t"
         "blt .Lfl_tail1\n\t"
