@@ -208,10 +208,10 @@ bool BounceObject::finiteRayIntersectsCircle(int rayOriginX, int rayOriginY, int
 
 __attribute__((section(".itcm.text.bounce"), noinline)) void BounceObject::checkCollisions(GameObject *startNode) {
     int higherX, lowerX, higherY, lowerY, xmax, xmin, ymax, ymin, cosMove;
+    const int ballRadius = BALL_DIMENS[ballForme] << 16;
+    const int ballRadiusSquared = (BALL_DIMENS[ballForme] * BALL_DIMENS[ballForme]) << 16;
     for (int iter = 2; iter < 10; iter++) {
         collPointCount = 0;
-        int ballRadius = BALL_DIMENS[ballForme] << 16;
-        int ballRadiusSquared = (BALL_DIMENS[ballForme] * BALL_DIMENS[ballForme]) << 16;
         int xChange = localObjectMatrix.translationX - renderCalcMatrix.translationX;
         int yChange = localObjectMatrix.translationY - renderCalcMatrix.translationY;
         int playerRenderX = renderCalcMatrix.translationX;

@@ -205,7 +205,6 @@ __attribute__((section(".itcm.text.gameobj"), noinline)) void GameObject::drawSc
         objectsToRender[i]->draw(g, &rootMatrix);
     }
     renderObjCount = 0;
-    for (int i = 0; i < RENDER_POOL_MAX; i++) objectsToRender[i] = nullptr;
 }
 
 void GameObject::updateCamera(bool instant) {
@@ -344,10 +343,6 @@ int *GameObject::get2DBoundsAbs(Matrix *rootMatrix, int *outWH) {
     return outWH;
 }
 
-bool GameObject::aabbContainsPoint(int x, int y, int minX, int minY, int maxX, int maxY) {
-    return x >= minX && x <= maxX && y >= minY && y <= maxY;
-}
-
 bool GameObject::aabbCheckBoundCross(int x1, int y1, int x2, int y2, int minX, int minY, int maxX, int maxY) {
     int64_t dimX = (int64_t)(maxX - minX);
     int64_t dimY = (int64_t)(maxY - minY);
@@ -362,10 +357,6 @@ bool GameObject::aabbCheckBoundCross(int x1, int y1, int x2, int y2, int minX, i
     int64_t j9 = (j5 * dimY2) - (j6 * dimX2);
     if (j9 <= 0) j9 = -j9;
     return j9 <= (dimX * dimY2Abs) + (dimY * dimX2Abs);
-}
-
-bool GameObject::aabbIntersects(int minX, int minY, int maxX, int maxY, int checkMinX, int checkMinY, int checkMaxX, int checkMaxY) {
-    return maxX >= checkMinX && minX <= checkMaxX && maxY >= checkMinY && minY <= checkMaxY;
 }
 
 void GameObject::setIsDirtyRecursive() {
@@ -419,49 +410,12 @@ void GameObject::makeObjectLinks(GameObject **objects, int count) {
     }
 }
 
-GameObject *GameObject::getObjectRoot() {
-    GameObject *rsl = this;
-    while (rsl->parentNode != nullptr) rsl = rsl->parentNode;
-    return rsl;
-}
-
-GameObject *GameObject::getNextNodeDescendToChildren(GameObject *root) {
-    if (root == nullptr) return nullptr;
-    if (firstChildNode != nullptr) return firstChildNode;
-    if (this == root) return nullptr;
-    if (nextNode != nullptr) return nextNode;
-    GameObject *parent = parentNode;
-    while (parent != nullptr && parent != root) {
-        if (parent->nextNode != nullptr) return parent->nextNode;
-        parent = parent->parentNode;
-    }
-    return nullptr;
-}
-
 GameObject *GameObject::searchByObjId(short searchId) {
     GameObject *result = this;
     while (result != nullptr && result->objectId != searchId) {
         result = result->getNextNodeDescendToChildren(this);
     }
     return result;
-}
-
-bool GameObject::isChildOf(GameObject *other) {
-    for (GameObject *parent = parentNode; parent != nullptr; parent = parent->parentNode) {
-        if (other == parent) return true;
-    }
-    return false;
-}
-
-GameObject *GameObject::getNextNode(GameObject *root) {
-    if (root == nullptr || this == root) return nullptr;
-    if (nextNode != nullptr) return nextNode;
-    GameObject *parent = parentNode;
-    while (parent != nullptr && parent != root) {
-        if (parent->nextNode != nullptr) return parent->nextNode;
-        parent = parent->parentNode;
-    }
-    return nullptr;
 }
 
 void GameObject::makeIndependent() {

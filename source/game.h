@@ -394,18 +394,51 @@ public:
     int *getLocalBoundsAbs(int *dest, Matrix *matrix);
     int *getBoundsAbs(int *dest);
     int *get2DBoundsAbs(Matrix *rootMatrix, int *outWH);
-    static bool aabbContainsPoint(int x, int y, int minX, int minY, int maxX, int maxY);
+    static bool aabbContainsPoint(int x, int y, int minX, int minY, int maxX, int maxY) {
+        return x >= minX && x <= maxX && y >= minY && y <= maxY;
+    }
     static bool aabbCheckBoundCross(int x1, int y1, int x2, int y2, int minX, int minY, int maxX, int maxY);
-    static bool aabbIntersects(int minX, int minY, int maxX, int maxY, int checkMinX, int checkMinY, int checkMaxX, int checkMaxY);
+    static bool aabbIntersects(int minX, int minY, int maxX, int maxY, int checkMinX, int checkMinY, int checkMaxX, int checkMaxY) {
+        return maxX >= checkMinX && minX <= checkMaxX && maxY >= checkMinY && minY <= checkMaxY;
+    }
     void setIsDirtyRecursive();
     void recalcAbsObjectMatrix();
     void loadObjectMatrixToTarget(Matrix *dest);
     static void makeObjectLinks(GameObject **objects, int count);
-    GameObject *getObjectRoot();
-    GameObject *getNextNodeDescendToChildren(GameObject *root);
+    GameObject *getObjectRoot() {
+        GameObject *rsl = this;
+        while (rsl->parentNode != nullptr) rsl = rsl->parentNode;
+        return rsl;
+    }
+    GameObject *getNextNodeDescendToChildren(GameObject *root) {
+        if (root == nullptr) return nullptr;
+        if (firstChildNode != nullptr) return firstChildNode;
+        if (this == root) return nullptr;
+        if (nextNode != nullptr) return nextNode;
+        GameObject *parent = parentNode;
+        while (parent != nullptr && parent != root) {
+            if (parent->nextNode != nullptr) return parent->nextNode;
+            parent = parent->parentNode;
+        }
+        return nullptr;
+    }
     GameObject *searchByObjId(short searchId);
-    bool isChildOf(GameObject *other);
-    GameObject *getNextNode(GameObject *root);
+    bool isChildOf(GameObject *other) {
+        for (GameObject *parent = parentNode; parent != nullptr; parent = parent->parentNode) {
+            if (other == parent) return true;
+        }
+        return false;
+    }
+    GameObject *getNextNode(GameObject *root) {
+        if (root == nullptr || this == root) return nullptr;
+        if (nextNode != nullptr) return nextNode;
+        GameObject *parent = parentNode;
+        while (parent != nullptr && parent != root) {
+            if (parent->nextNode != nullptr) return parent->nextNode;
+            parent = parent->parentNode;
+        }
+        return nullptr;
+    }
     void makeIndependent();
     void setParent(GameObject *parent);
     void despawn();
