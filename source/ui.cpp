@@ -575,10 +575,10 @@ void UILayout::loadFromResource(int resId) {
 static int titleMenuElementY(int index, int count) {
     int topCount = count > 2 ? count - 2 : 0;
     if (index < topCount) {
-        if (topCount == 2) return 67 + index * 25;
-        return 80;
+        if (topCount >= 2) return 66 + index * 30;
+        return 78;
     }
-    return 246 + (index - topCount) * 27;
+    return 246 + (index - topCount) * 30;
 }
 
 void UILayout::draw() {
@@ -589,7 +589,6 @@ void UILayout::draw() {
         grp->setClip(0, 0, width, height);
         BounceGame::drawUIGraphics(this, 1, 0, 0, width, height);
         grp->setClip(0, 0, width, height);
-        const int scale = 2;
         const int centerX = width >> 1;
         int count = (int)elements.size();
         for (int i = 0; i < count; i++) {
@@ -598,18 +597,16 @@ void UILayout::draw() {
             const std::string &text = elem->label->rawText;
             int len = (int)text.size();
             int y = titleMenuElementY(i, count);
-            GameRuntime::setTextStyle(elem->label->fontId, elem->label->shadowType);
-            GameRuntime::setTextColor(0, elem->getColor(i == selectedElemIdx));
-            GameRuntime::setTextColor(1, elem->getAttribute(UIElement::FONT_SHADOW_COLOR));
-            GameRuntime::drawTextScaled(text.c_str(), len, centerX, y, G_HCENTER | G_TOP, scale);
+            int textW = gfxTitleTextWidth(text.c_str(), 0, len);
+            grp->drawTitleString(text.c_str(), len, centerX - textW / 2, y,
+                                 0xFFFFFF, 0x000000);
         }
         if (selectedElemIdx >= 0 && selectedElemIdx < count) {
             UIElement *elem = elements[selectedElemIdx];
             if (elem != nullptr && elem->label != nullptr) {
                 int len = (int)elem->label->rawText.size();
-                int textW = GameRuntime::getStrRenderWidth(elem->label->fontId, elem->label->rawText, 0, len);
-                int labelW = textW * scale;
-                int labelH = GameRuntime::getFontHeight(elem->label->fontId) * scale;
+                int labelW = gfxTitleTextWidth(elem->label->rawText.c_str(), 0, len);
+                int labelH = gfxTitleFontHeight();
                 int labelX = centerX - labelW / 2;
                 int labelY = titleMenuElementY(selectedElemIdx, count);
                 grp->setClip(labelX, labelY, labelW, labelH);

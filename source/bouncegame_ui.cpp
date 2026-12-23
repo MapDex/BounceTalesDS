@@ -580,9 +580,9 @@ bool BounceGame::drawUIGraphics(UILayout *ui, int type, int xpos, int ypos, int 
             GameRuntime::drawImageResAnchored(i24 - 5, i21 + 75, 15, G_LEFT | G_VCENTER);
             Image *logoImage = GameRuntime::getImageResource(11);
             if (logoImage != nullptr) {
-                const int logoW = 68, logoH = 52;
+                const int logoW = 72, logoH = 55;
                 int logoX = (GameRuntime::currentWidth - logoW) >> 1;
-                int logoY = 15;
+                int logoY = 8;
                 grp->drawRegionScaled(logoImage,
                     GameRuntime::getImageMapParam(11, 4), GameRuntime::getImageMapParam(11, 5),
                     GameRuntime::getImageMapParam(11, 0), GameRuntime::getImageMapParam(11, 1),

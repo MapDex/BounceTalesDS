@@ -91,6 +91,7 @@ public:
     void drawImage(const Image *image, int x, int y, int anchor);
     void drawSubstring(const char *str, int offset, int length, int x, int y, int anchor);
     void drawString(const char *str, int x, int y, int anchor);
+    void drawTitleString(const char *str, int length, int x, int y, uint32_t color, uint32_t shadowColor);
 
     void setFont(int id) { fontId = id; }
     void setFontScale(int scale) { fontScale = scale; }
@@ -113,5 +114,7 @@ void gfxFreeImages();
 // Font helpers
 int gfxFontHeight(int fontId);
 int gfxTextWidth(int fontId, const char *s, int off, int len);
+int gfxTitleFontHeight();
+int gfxTitleTextWidth(const char *s, int off, int len);
 
 inline uint16_t rgb555ToDS(uint16_t c) { return c & 0x7FFF; }

@@ -1,6 +1,7 @@
 #include <nds.h>
 #include "gfx.h"
 #include "font.h"
+#include "title_font.h"
 #include "ellipse_table.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -368,14 +369,87 @@ static PolyEdge sPolyEdgesFallback[1024];
 static int sPolyActiveFallback[1024];
 static int32_t sPolyXFallback[1024];
 
-// Cached full 15-bit lookup table for straight-alpha polygon blending. The
-// blend result for a constant ARGB color depends only on the 15-bit source
-// pixel, so a table makes each span pixel a single lookup and store while
-// remaining bit-identical to the per-channel formula. A single 64 KB slot is
-// used to keep the EWRAM budget free for level and framebuffer allocations.
-static uint16_t sAlphaPolyLut[1][32768] __attribute__((aligned(32)));
-static uint32_t sAlphaPolyLutKey[1] = {0};
-static int sAlphaPolyLutNext = 0;
+// Cached full 15-bit lookup table for straight-alpha polygon blending. Two
+// 5-bit pixels are resolved per 32-bit word, with up to 8 lookups in flight.
+static uint16_t sAlphaPolyLut[32768] __attribute__((aligned(32)));
+static uint32_t sAlphaPolyLutKey = 0;
+
+static __attribute__((section(".itcm.text.gfx"), naked, noinline, target("arm")))
+void fillAlphaSpanLut(uint16_t *dst, int pixels, const uint16_t *lut) {
+    asm volatile(
+        "push {r4-r11, lr}\n\t"
+        "ldr r4, =0xFFFE\n\t"
+        "tst r0, #2\n\t"
+        "beq .Lfl_aligned\n\t"
+        "ldrh r3, [r0]\n\t"
+        "and r3, r4, r3, lsl #1\n\t"
+        "ldrh r3, [r2, r3]\n\t"
+        "strh r3, [r0], #2\n\t"
+        "sub r1, r1, #1\n\t"
+        "beq .Lfl_done\n\t"
+        ".Lfl_aligned:\n\t"
+        "and lr, r1, #1\n\t"
+        "mov r1, r1, lsr #1\n\t"
+        "beq .Lfl_tailhalf\n\t"
+        "cmp r1, #4\n\t"
+        "blt .Lfl_tail1\n\t"
+        ".Lfl_loop4:\n\t"
+        "ldr r3, [r0]\n\t"
+        "ldr r5, [r0, #4]\n\t"
+        "ldr r6, [r0, #8]\n\t"
+        "ldr r7, [r0, #12]\n\t"
+        "and r8, r4, r3, lsl #1\n\t"
+        "and r3, r4, r3, lsr #15\n\t"
+        "and r9, r4, r5, lsl #1\n\t"
+        "and r5, r4, r5, lsr #15\n\t"
+        "and r10, r4, r6, lsl #1\n\t"
+        "and r6, r4, r6, lsr #15\n\t"
+        "and r11, r4, r7, lsl #1\n\t"
+        "and r7, r4, r7, lsr #15\n\t"
+        "ldrh r8, [r2, r8]\n\t"
+        "ldrh r3, [r2, r3]\n\t"
+        "ldrh r9, [r2, r9]\n\t"
+        "ldrh r5, [r2, r5]\n\t"
+        "ldrh r10, [r2, r10]\n\t"
+        "ldrh r6, [r2, r6]\n\t"
+        "ldrh r11, [r2, r11]\n\t"
+        "ldrh r7, [r2, r7]\n\t"
+        "orr r8, r8, r3, lsl #16\n\t"
+        "orr r9, r9, r5, lsl #16\n\t"
+        "orr r10, r10, r6, lsl #16\n\t"
+        "orr r11, r11, r7, lsl #16\n\t"
+        "str r8, [r0], #4\n\t"
+        "str r9, [r0], #4\n\t"
+        "str r10, [r0], #4\n\t"
+        "str r11, [r0], #4\n\t"
+        "sub r1, r1, #4\n\t"
+        "cmp r1, #4\n\t"
+        "bge .Lfl_loop4\n\t"
+        ".Lfl_tail1:\n\t"
+        "cmp r1, #0\n\t"
+        "beq .Lfl_tailhalf\n\t"
+        ".Lfl_loop1:\n\t"
+        "ldr r3, [r0]\n\t"
+        "and r8, r4, r3, lsl #1\n\t"
+        "and r3, r4, r3, lsr #15\n\t"
+        "ldrh r8, [r2, r8]\n\t"
+        "ldrh r3, [r2, r3]\n\t"
+        "orr r8, r8, r3, lsl #16\n\t"
+        "str r8, [r0], #4\n\t"
+        "subs r1, r1, #1\n\t"
+        "bne .Lfl_loop1\n\t"
+        ".Lfl_tailhalf:\n\t"
+        "cmp lr, #0\n\t"
+        "beq .Lfl_done\n\t"
+        "ldrh r3, [r0]\n\t"
+        "and r3, r4, r3, lsl #1\n\t"
+        "ldrh r3, [r2, r3]\n\t"
+        "strh r3, [r0]\n\t"
+        ".Lfl_done:\n\t"
+        "pop {r4-r11, pc}\n\t"
+        ".ltorg\n\t"
+    );
+}
 
 static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void fillPolyMain(const int *xs, const int *ys, int n, uint32_t argb, Graphics *g) {
     if (n < 3) return;
@@ -393,20 +467,14 @@ static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void 
     int sr = cr >> 3, sg = cg >> 3, sb = cb >> 3;
     uint16_t c555 = (uint16_t)(sr | (sg << 5) | (sb << 10) | 0x8000);
     int clipL = g->clipX, clipR = g->clipX + g->clipW;
-    uint16_t *alphaLut = nullptr;
+    const uint16_t *alphaLut = nullptr;
     if (a < 255) {
-        uint32_t key = argb | 1u; // a > 0 already
-        for (int slot = 0; slot < 1; slot++) {
-            if (sAlphaPolyLutKey[slot] == key) {
-                alphaLut = sAlphaPolyLut[slot];
-                break;
-            }
-        }
-        if (!alphaLut) {
-            int slot = sAlphaPolyLutNext;
-            sAlphaPolyLutNext = 0;
-            sAlphaPolyLutKey[slot] = key;
-            alphaLut = sAlphaPolyLut[slot];
+        uint32_t key = argb | 1u;
+        if (sAlphaPolyLutKey == key) {
+            alphaLut = sAlphaPolyLut;
+        } else {
+            sAlphaPolyLutKey = key;
+            alphaLut = sAlphaPolyLut;
             int ia = 256 - a;
             uint8_t lutR[32], lutG[32], lutB[32];
             for (int v = 0; v < 32; v++) {
@@ -418,7 +486,7 @@ static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void 
             for (int rg = 0; rg < 1024; rg++) {
                 rgLow[rg] = (uint16_t)(lutR[rg & 31] | (lutG[(rg >> 5) & 31] << 5));
             }
-            uint16_t *dstLut = alphaLut;
+            uint16_t *dstLut = sAlphaPolyLut;
             for (int b = 0; b < 32; b++) {
                 uint16_t bv = (uint16_t)((lutB[b] << 10) | 0x8000);
                 for (int rg = 0; rg < 1024; rg++) dstLut[rg] = (uint16_t)(rgLow[rg] | bv);
@@ -519,44 +587,14 @@ static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void 
                     fillSpanMain(dstRow + xl, xr - xl, c555);
                 }
             } else {
-                const uint16_t *lut = alphaLut;
-                #define APPLY_ALPHA_PX(pv) (lut[(pv) & 0x7FFFu])
                 for (int i = 0; i + 1 < cnt; i += 2) {
                     int xl = (xvals[i] + 0xFFF) >> 12;
                     int xr = (xvals[i + 1] + 0xFFF) >> 12;
                     if (xl < clipL) xl = clipL;
                     if (xr > clipR) xr = clipR;
                     if (xl >= xr) continue;
-                    uint16_t *d = dstRow + xl;
-                    int n = xr - xl;
-                    if (((uintptr_t)d) & 2) {
-                        *d = APPLY_ALPHA_PX((uint32_t)*d);
-                        d++; n--;
-                    }
-                    while (n >= 4) {
-                        uint32_t p0 = *(const uint32_t *)d;
-                        uint32_t p1 = *(const uint32_t *)(d + 2);
-                        uint16_t o0 = APPLY_ALPHA_PX(p0 & 0xFFFFu);
-                        uint16_t o1 = APPLY_ALPHA_PX(p0 >> 16);
-                        uint16_t o2 = APPLY_ALPHA_PX(p1 & 0xFFFFu);
-                        uint16_t o3 = APPLY_ALPHA_PX(p1 >> 16);
-                        *(uint32_t *)d = (uint32_t)o0 | ((uint32_t)o1 << 16);
-                        *(uint32_t *)(d + 2) = (uint32_t)o2 | ((uint32_t)o3 << 16);
-                        d += 4; n -= 4;
-                    }
-                    while (n >= 2) {
-                        uint32_t p0 = *(const uint32_t *)d;
-                        uint16_t o0 = APPLY_ALPHA_PX(p0 & 0xFFFFu);
-                        uint16_t o1 = APPLY_ALPHA_PX(p0 >> 16);
-                        *(uint32_t *)d = (uint32_t)o0 | ((uint32_t)o1 << 16);
-                        d += 2; n -= 2;
-                    }
-                    while (n-- > 0) {
-                        *d = APPLY_ALPHA_PX((uint32_t)*d);
-                        d++;
-                    }
+                    fillAlphaSpanLut(dstRow + xl, xr - xl, alphaLut);
                 }
-                #undef APPLY_ALPHA_PX
             }
         }
         for (int k = 0; k < activeCount; k++) {
@@ -1234,44 +1272,50 @@ static __attribute__((section(".itcm.text.gfx"), naked, noinline, target("arm"))
 void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int baseDy, int dstX, int v0, int v1) {
     asm(
         "push {r4-r11, lr}\n\t"
-        "sub sp, sp, #16\n\t"
+        "sub sp, sp, #32\n\t"
         "mov r9, r2\n\t"
         "add r10, r2, r3\n\t"
         "mov r2, r1\n\t"
-        "ldr r4, [r0, #8]\n\t"
+        "ldr r3, [r0, #8]\n\t"
         "ldr r5, [r0, #24]\n\t"
         "ldr r6, [r0, #28]\n\t"
         "ldr r8, [r0, #0]\n\t"
-        "ldr r12, [sp, #60]\n\t"
+        "ldr r12, [sp, #76]\n\t"
         "add r12, r12, r2\n\t"
         "add r6, r6, r12, lsl #2\n\t"
-        "ldr r7, [sp, #64]\n\t"
-        "ldr r2, [sp, #60]\n\t"
+        "str r6, [sp, #20]\n\t"
+        "ldr r7, [sp, #80]\n\t"
+        "ldr r2, [sp, #76]\n\t"
         "sub r7, r7, r2\n\t"
         "add r7, r6, r7, lsl #2\n\t"
         "str r7, [sp, #12]\n\t"
         "mov r0, r12\n\t"
-        "mov r1, r8\n\t"
-        "mul r8, r1, r0\n\t"
-        "add r4, r4, r8, lsl #1\n\t"
-        "lsl r1, r1, #1\n\t"
+        "mul r1, r8, r0\n\t"
+        "add r3, r3, r1, lsl #1\n\t"
+        "str r3, [sp, #8]\n\t"
+        "lsl r1, r8, #1\n\t"
         "str r1, [sp, #4]\n\t"
+        "str r5, [sp, #16]\n\t"
         "ldr r11, =gFramebuffer\n\t"
         "ldr r11, [r11]\n\t"
-        "ldr r12, [sp, #52]\n\t"
+        "ldr r12, [sp, #68]\n\t"
+        "ldr r2, [sp, #76]\n\t"
         "add r12, r12, r2\n\t"
         "add r11, r11, r12, lsl #9\n\t"
-        "ldr r12, [sp, #56]\n\t"
+        "ldr r12, [sp, #72]\n\t"
         "add r11, r11, r12, lsl #1\n\t"
         "add r11, r11, #16\n\t"
         ".Lck_row_loop:\n\t"
+        "ldr r6, [sp, #20]\n\t"
         "ldr lr, [sp, #12]\n\t"
         "cmp r6, lr\n\t"
         "bge .Lck_done\n\t"
         "ldr r0, [r6], #4\n\t"
         "ldr r1, [r6]\n\t"
+        "str r6, [sp, #20]\n\t"
         "cmp r0, r1\n\t"
         "bge .Lck_row_next\n\t"
+        "ldr r5, [sp, #16]\n\t"
         "add r8, r5, r0, lsl #2\n\t"
         "add lr, r5, r1, lsl #2\n\t"
         "str lr, [sp, #0]\n\t"
@@ -1287,7 +1331,8 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "cmp r12, r10\n\t"
         "movgt r12, r10\n\t"
         "sub r12, r12, r0\n\t"
-        "add r3, r4, r0, lsl #1\n\t"
+        "ldr r3, [sp, #8]\n\t"
+        "add r3, r3, r0, lsl #1\n\t"
         "sub r0, r0, r9\n\t"
         "add r2, r11, r0, lsl #1\n\t"
         "tst r2, #2\n\t"
@@ -1315,7 +1360,7 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         ".Lck_word_loop:\n\t"
         "ldmia r3!, {r0, r1}\n\t"
         "stmia r2!, {r0, r1}\n\t"
-        "subs r12, r12, #2\n\t"
+        "sub r12, r12, #2\n\t"
         "cmp r12, #2\n\t"
         "bge .Lck_word_loop\n\t"
         ".Lck_word_tail:\n\t"
@@ -1325,23 +1370,45 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "b .Lck_run_next\n\t"
         ".Lck_shift_src:\n\t"
         "sub r0, r3, #2\n\t"
-        "ldr r1, [r0]\n\t"
+        "ldr r4, [r0], #4\n\t"
         "sub r12, r12, #1\n\t"
         "cmp r12, #0\n\t"
         "ble .Lck_shift_last\n\t"
-        ".Lck_shift_loop:\n\t"
-        "add r0, r0, #4\n\t"
-        "ldr r7, [r0]\n\t"
+        "cmp r12, #4\n\t"
+        "blt .Lck_shift_tail1\n\t"
+        ".Lck_shift_loop4:\n\t"
+        "ldmia r0!, {r1, r5, r6, r7}\n\t"
+        "mov lr, r4, lsr #16\n\t"
+        "orr lr, lr, r1, lsl #16\n\t"
+        "str lr, [r2], #4\n\t"
         "mov lr, r1, lsr #16\n\t"
+        "orr lr, lr, r5, lsl #16\n\t"
+        "str lr, [r2], #4\n\t"
+        "mov lr, r5, lsr #16\n\t"
+        "orr lr, lr, r6, lsl #16\n\t"
+        "str lr, [r2], #4\n\t"
+        "mov lr, r6, lsr #16\n\t"
         "orr lr, lr, r7, lsl #16\n\t"
         "str lr, [r2], #4\n\t"
-        "mov r1, r7\n\t"
+        "mov r4, r7\n\t"
+        "sub r12, r12, #4\n\t"
+        "cmp r12, #4\n\t"
+        "bge .Lck_shift_loop4\n\t"
+        ".Lck_shift_tail1:\n\t"
+        "cmp r12, #0\n\t"
+        "ble .Lck_shift_last\n\t"
+        ".Lck_shift_loop1:\n\t"
+        "ldr r1, [r0], #4\n\t"
+        "mov lr, r4, lsr #16\n\t"
+        "orr lr, lr, r1, lsl #16\n\t"
+        "str lr, [r2], #4\n\t"
+        "mov r4, r1\n\t"
         "subs r12, r12, #1\n\t"
-        "bne .Lck_shift_loop\n\t"
+        "bne .Lck_shift_loop1\n\t"
         ".Lck_shift_last:\n\t"
-        "ldrh lr, [r0, #2]\n\t"
-        "ldrh r7, [r0, #4]\n\t"
-        "orr lr, lr, r7, lsl #16\n\t"
+        "ldrh lr, [r0, #-2]\n\t"
+        "ldrh r1, [r0]\n\t"
+        "orr lr, lr, r1, lsl #16\n\t"
         "str lr, [r2], #4\n\t"
         ".Lck_run_next:\n\t"
         "ldr lr, [sp, #0]\n\t"
@@ -1349,11 +1416,13 @@ void drawColorKeyRuns(const Image *image, int sy, int srcX, int visCount, int ba
         "blt .Lck_run_loop\n\t"
         ".Lck_row_next:\n\t"
         "ldr lr, [sp, #4]\n\t"
-        "add r4, r4, lr\n\t"
+        "ldr r3, [sp, #8]\n\t"
+        "add r3, r3, lr\n\t"
+        "str r3, [sp, #8]\n\t"
         "add r11, r11, #512\n\t"
         "b .Lck_row_loop\n\t"
         ".Lck_done:\n\t"
-        "add sp, sp, #16\n\t"
+        "add sp, sp, #32\n\t"
         "pop {r4-r11, pc}\n\t"
         ".ltorg\n\t"
     );
@@ -1744,38 +1813,77 @@ int gfxTextWidth(int fontId, const char *s, int off, int len) {
     return w;
 }
 
-__attribute__((section(".itcm.text.gfx"), noinline)) void Graphics::drawRegionScaled(const Image *image, int sx, int sy, int sw, int sh, int x, int y, int dw, int dh) {
+int gfxTitleFontHeight() { return TITLE_FONT_HEIGHT; }
+
+int gfxTitleTextWidth(const char *s, int off, int len) {
+    int w = 0;
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[off + i];
+        if (c < 32 || c > 126) c = '?';
+        w += TITLE_FONT_GLYPHS[c - 32].advance;
+    }
+    return w;
+}
+
+__attribute__((noinline)) void Graphics::drawRegionScaled(const Image *image, int sx, int sy, int sw, int sh, int x, int y, int dw, int dh) {
     if (!image || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
     if (offscreen) return;
     int cX0 = clipX, cY0 = clipY, cX1 = clipX + clipW, cY1 = clipY + clipH;
     int imgW = image->width, imgH = image->height;
-    int xstep = (sw << 16) / dw;
-    int ystep = (sh << 16) / dh;
-    for (int dy = 0; dy < dh; dy++) {
+    int xstep = (sw << 8) / dw;
+    int ystep = (sh << 8) / dh;
+    int ypos = (sy << 8) - 128 + (ystep >> 1);
+    for (int dy = 0; dy < dh; dy++, ypos += ystep) {
         int ty = y + dy;
         if (ty < cY0 || ty >= cY1) continue;
-        int srcY = sy + ((dy * ystep) >> 16);
-        if (srcY < 0) srcY = 0;
-        if (srcY >= imgH) srcY = imgH - 1;
-        const uint16_t *srcRow = image->pixels + (size_t)srcY * imgW;
-        const uint8_t *aRow = image->alpha ? image->alpha + (size_t)srcY * imgW : nullptr;
+        int y0 = ypos >> 8;
+        int fy = ypos & 255;
+        if (y0 < 0) { y0 = 0; fy = 0; }
+        if (y0 >= imgH - 1) { y0 = imgH - 1; fy = 0; }
+        int y1 = y0 + 1;
+        if (y1 >= imgH) y1 = imgH - 1;
+        int xpos = (sx << 8) - 128 + (xstep >> 1);
         uint16_t *dstRow = FB_ROW(ty);
-        for (int dx = 0; dx < dw; dx++) {
+        for (int dx = 0; dx < dw; dx++, xpos += xstep) {
             int tx = x + dx;
             if (tx < cX0 || tx >= cX1) continue;
-            int srcX = sx + ((dx * xstep) >> 16);
-            if (srcX < 0 || srcX >= imgW) continue;
-            uint16_t p = srcRow[srcX];
-            int a = aRow ? aRow[srcX] : ((p & 0x8000) ? 255 : 0);
-            if (a == 0) continue;
-            uint16_t c;
-            if (image->colorMode) c = (uint16_t)(gColorLut[p & 0x7FFF] & 0x7FFF);
-            else c = (uint16_t)(p & 0x7FFF);
-            if (a >= 255) dstRow[tx] = (uint16_t)(c | 0x8000);
-            else dstRow[tx] = blendARGBTo555(dstRow[tx], c & 31, (c >> 5) & 31, (c >> 10) & 31, a);
+            int x0 = xpos >> 8;
+            int fx = xpos & 255;
+            if (x0 < 0) { x0 = 0; fx = 0; }
+            if (x0 >= imgW - 1) { x0 = imgW - 1; fx = 0; }
+            int x1 = x0 + 1;
+            if (x1 >= imgW) x1 = imgW - 1;
+            int w00 = (256 - fx) * (256 - fy);
+            int w10 = fx * (256 - fy);
+            int w01 = (256 - fx) * fy;
+            int w11 = fx * fy;
+            int xs[2] = { x0, x1 };
+            int ys[2] = { y0, y1 };
+            int ws[4] = { w00, w10, w01, w11 };
+            int64_t rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+            for (int i = 0; i < 4; i++) {
+                int a = ws[i];
+                if (a == 0) continue;
+                int idx = ys[i >> 1] * imgW + xs[i & 1];
+                uint16_t p = image->pixels[idx];
+                int alpha = image->alpha ? image->alpha[idx] : ((p & 0x8000) ? 255 : 0);
+                if (alpha == 0) continue;
+                uint16_t c = imageColor(image, p) & 0x7FFF;
+                int aw = alpha * a;
+                rSum += (int64_t)(c & 31) * aw;
+                gSum += (int64_t)((c >> 5) & 31) * aw;
+                bSum += (int64_t)((c >> 10) & 31) * aw;
+                aSum += aw;
+            }
+            if (aSum == 0) continue;
+            int avgA = (int)(aSum >> 16);
+            if (avgA <= 0) continue;
+            int cr = (int)((rSum + (aSum >> 1)) / aSum);
+            int cg = (int)((gSum + (aSum >> 1)) / aSum);
+            int cb = (int)((bSum + (aSum >> 1)) / aSum);
+            dstRow[tx] = blendARGBTo555(dstRow[tx], cr, cg, cb, avgA);
         }
     }
-    (void)ystep;
 }
 
 void Graphics::drawSubstring(const char *str, int offset, int length, int x, int y, int anchor) {
@@ -1878,4 +1986,67 @@ void Graphics::drawString(const char *str, int x, int y, int anchor) {
     if (!str) return;
     int len = (int)strlen(str);
     drawSubstring(str, 0, len, x, y, anchor);
+}
+
+static inline void titleBlendPx(uint16_t *dst, int sr, int sg, int sb, int a) {
+    if (a <= 0) return;
+    if (a >= 255) { *dst = (uint16_t)(sr | (sg << 5) | (sb << 10) | 0x8000); return; }
+    uint16_t d = *dst;
+    int ia = 256 - a;
+    int r = ((d & 31) * ia + sr * a + 128) >> 8;
+    int g = (((d >> 5) & 31) * ia + sg * a + 128) >> 8;
+    int b = (((d >> 10) & 31) * ia + sb * a + 128) >> 8;
+    *dst = (uint16_t)(r | (g << 5) | (b << 10) | 0x8000);
+}
+
+static void titleDrawGlyphs(const char *str, int length, int px, int py,
+                            int sr, int sg, int sb,
+                            int cX0, int cY0, int cX1, int cY1) {
+    for (int i = 0; i < length; i++) {
+        unsigned char ch = (unsigned char)str[i];
+        if (ch < 32 || ch > 126) ch = '?';
+        const TitleGlyph &gl = TITLE_FONT_GLYPHS[ch - 32];
+        int stride = (gl.w + 1) >> 1;
+        for (int row = 0; row < gl.h; row++) {
+            int yy = py + gl.yoff + row;
+            if (yy < cY0 || yy >= cY1) continue;
+            const uint8_t *rowBits = TITLE_FONT_DATA + gl.offset + row * stride;
+            for (int bx = 0; bx < stride; bx++) {
+                uint8_t b = rowBits[bx];
+                if (!b) continue;
+                int xx = px + gl.xoff + bx * 2;
+                int n0 = b & 15;
+                if (n0) {
+                    int x0 = xx;
+                    if (x0 >= cX0 && x0 < cX1) {
+                        int a = (n0 == 15 ? 255 : n0 * 17);
+                        titleBlendPx(FB_ROW(yy) + x0, sr, sg, sb, a);
+                    }
+                }
+                int n1 = b >> 4;
+                if (n1) {
+                    int x1 = xx + 1;
+                    if (x1 >= cX0 && x1 < cX1) {
+                        int a = (n1 == 15 ? 255 : n1 * 17);
+                        titleBlendPx(FB_ROW(yy) + x1, sr, sg, sb, a);
+                    }
+                }
+            }
+        }
+        px += gl.advance;
+    }
+}
+
+void Graphics::drawTitleString(const char *str, int length, int x, int y, uint32_t color, uint32_t shadowColor) {
+    if (!str || length <= 0 || offscreen) return;
+    int cX0 = clipX, cY0 = clipY, cX1 = clipX + clipW, cY1 = clipY + clipH;
+    int hr = (shadowColor >> 19) & 31, hg = (shadowColor >> 11) & 31, hb = (shadowColor >> 3) & 31;
+    for (int oy = -1; oy <= 1; oy++) {
+        for (int ox = -1; ox <= 1; ox++) {
+            if (ox == 0 && oy == 0) continue;
+            titleDrawGlyphs(str, length, x + ox, y + oy, hr, hg, hb, cX0, cY0, cX1, cY1);
+        }
+    }
+    int sr = (color >> 19) & 31, sg = (color >> 11) & 31, sb = (color >> 3) & 31;
+    titleDrawGlyphs(str, length, x, y, sr, sg, sb, cX0, cY0, cX1, cY1);
 }
