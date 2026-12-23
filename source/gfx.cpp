@@ -497,14 +497,14 @@ static __attribute__((section(".itcm.text.gfx"), noinline, target("arm"))) void 
 
     // Keep edge working data in DTCM (stack) for small polygons; this is far faster
     // than repeatedly missing the tiny 4 KB data cache in main RAM.
-    PolyEdge edgesLocal[96];
-    int activeLocal[96];
-    int32_t xLocal[96];
-    int cap = 96;
+    PolyEdge edgesLocal[160];
+    int activeLocal[160];
+    int32_t xLocal[160];
+    int cap = 160;
     PolyEdge *edges;
     int *active;
     int32_t *xvals;
-    if (n <= 96) {
+    if (n <= 160) {
         edges = edgesLocal; active = activeLocal; xvals = xLocal;
     } else {
         cap = 1024;

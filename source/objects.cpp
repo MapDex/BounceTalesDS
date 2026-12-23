@@ -611,46 +611,63 @@ __attribute__((section(".itcm.text.objects"), noinline)) void WaterObject::draw(
         if (!BounceGame::levelPaused && region == REGION_SURFACE) {
             splashTimer += delta;
             int offCount = vertexCount - 2;
-            for (int i = 0; i < offCount; i++) splashYOffsets[i] = 0;
+            int8_t *offsets = splashYOffsets;
+            memset(offsets, 0, (size_t)offCount);
+            const int maxSplashCols = maxSplashX >> 12;
             for (int splashIdx = 0; splashIdx < splashLimit; splashIdx++) {
-                if (splashIntensity[splashIdx] != 0) {
-                    if (splashPermanence[splashIdx] != 1) {
-                        splashIntensity[splashIdx] -= ((delta * 28) >> 3);
-                        splashSpread[splashIdx] -= ((delta * 12) >> 3);
-                        splashSpeeds[splashIdx] -= ((delta * 4) >> 3);
+                int intensity = splashIntensity[splashIdx];
+                if (intensity == 0) continue;
+                int spread = splashSpread[splashIdx];
+                int speed = splashSpeeds[splashIdx];
+                int dir = splashDirections[splashIdx];
+                int perm = splashPermanence[splashIdx];
+                int xpos = splashXPos[splashIdx];
+                if (perm != 1) {
+                    intensity -= ((delta * 28) >> 3);
+                    spread -= ((delta * 12) >> 3);
+                    speed -= ((delta * 4) >> 3);
+                }
+                xpos += ((dir * speed) * delta) >> 6;
+                if (spread <= 0 || speed <= 0) intensity = 0;
+                if (intensity <= 0) {
+                    intensity = 0;
+                } else if (xpos < 0 || (xpos >> 12) >= maxSplashCols) {
+                    dir = -dir;
+                    if (xpos < 0) xpos = 0;
+                    else xpos = (maxSplashCols - 1) << 12;
+                    if (perm != 1) {
+                        intensity -= (((delta << 1) * 28) >> 3);
+                        spread -= (((delta << 1) * 12) >> 3);
+                        speed -= (((delta << 1) * 4) >> 3);
                     }
-                    splashXPos[splashIdx] += (((splashDirections[splashIdx] * splashSpeeds[splashIdx]) * delta) >> 6);
-                    if (splashSpread[splashIdx] <= 0 || splashSpeeds[splashIdx] <= 0) splashIntensity[splashIdx] = 0;
-                    if (splashIntensity[splashIdx] <= 0) {
-                        splashIntensity[splashIdx] = 0;
-                    } else if (splashXPos[splashIdx] < 0 || (splashXPos[splashIdx] >> 12) >= (maxSplashX >> 12)) {
-                        splashDirections[splashIdx] = (int8_t)(-splashDirections[splashIdx]);
-                        if (splashXPos[splashIdx] < 0) splashXPos[splashIdx] = 0;
-                        else if ((splashXPos[splashIdx] >> 12) >= (maxSplashX >> 12)) splashXPos[splashIdx] = ((maxSplashX >> 12) - 1) << 12;
-                        if (splashPermanence[splashIdx] != 1) {
-                            splashIntensity[splashIdx] -= (((delta << 1) * 28) >> 3);
-                            splashSpread[splashIdx] -= (((delta << 1) * 12) >> 3);
-                            splashSpeeds[splashIdx] -= (((delta << 1) * 4) >> 3);
-                        }
+                }
+                splashIntensity[splashIdx] = intensity;
+                splashSpread[splashIdx] = spread;
+                splashSpeeds[splashIdx] = speed;
+                splashDirections[splashIdx] = (int8_t)dir;
+                splashXPos[splashIdx] = xpos;
+                int baseSplash;
+                if (intensity > 0 && (baseSplash = xpos >> 12) >= 0 && baseSplash < offCount) {
+                    offsets[baseSplash] = (int8_t)(offsets[baseSplash] + (intensity >> 12));
+                    int maxSpread = spread >> 12;
+                    if (maxSpread == 0) maxSpread = 1;
+                    int i14 = 180 / maxSpread;
+                    const short *sinTab = BounceGame::SIN_COS_TABLE;
+                    int peak = baseSplash;
+                    int left = baseSplash - 1;
+                    int right = baseSplash + 1;
+                    for (int sIdx = 1; sIdx < maxSpread; sIdx++) {
+                        int increment = ((intensity * ((sinTab[(i14 * sIdx) + 90] + 360) >> 1)) / 360) >> 12;
+                        if (left >= 0) offsets[left] = (int8_t)(offsets[left] + increment);
+                        if (right < offCount) offsets[right] = (int8_t)(offsets[right] + increment);
+                        left--; right++;
                     }
-                    int baseSplash;
-                    if (splashIntensity[splashIdx] > 0 && (baseSplash = splashXPos[splashIdx] >> 12) >= 0 && baseSplash < offCount) {
-                        splashYOffsets[baseSplash] = (int8_t)(splashYOffsets[baseSplash] + (splashIntensity[splashIdx] >> 12));
-                        int maxSpread = splashSpread[splashIdx] >> 12;
-                        if (maxSpread == 0) maxSpread = 1;
-                        int i14 = 180 / maxSpread;
-                        for (int spread = 1; spread < maxSpread; spread++) {
-                            int increment = ((splashIntensity[splashIdx] * ((BounceGame::SIN_COS_TABLE[(i14 * spread) + 90] + 360) >> 1)) / 360) >> 12;
-                            if (baseSplash - spread >= 0) splashYOffsets[baseSplash - spread] = (int8_t)(splashYOffsets[baseSplash - spread] + increment);
-                            if (baseSplash + spread < offCount) splashYOffsets[baseSplash + spread] = (int8_t)(splashYOffsets[baseSplash + spread] + increment);
-                        }
-                    }
+                    (void)peak;
                 }
             }
-            for (int i = 0; i < offCount; i++) {
-                if (i > 0 && splashYOffsets[i - 1] < splashYOffsets[i] && i < offCount - 1 && splashYOffsets[i + 1] < splashYOffsets[i]) {
-                    splashYOffsets[i]--;
-                }
+            for (int i = 1; i < offCount - 1; i++) {
+                int8_t mid = offsets[i];
+                if (offsets[i - 1] < mid && offsets[i + 1] < mid) offsets[i] = (int8_t)(mid - 1);
             }
         }
         loadObjectMatrixToTarget(&GameObject::tmpObjMatrix);
@@ -671,16 +688,19 @@ __attribute__((section(".itcm.text.objects"), noinline)) void WaterObject::draw(
             xPoints[1] = minx; yPoints[1] = maxy;
             int nPoints = 2;
             int vertIdx = 2;
-            while (vertIdx < offCount + 2) {
+            const int totalVerts = offCount + 2;
+            const int8_t *offPtr = splashYOffsets;
+            while (vertIdx < totalVerts) {
                 if (vertIdx > 2) {
-                    int8_t lastSplashY = splashYOffsets[vertIdx - 2];
-                    for (int scan = vertIdx + 1; scan < offCount + 2 && splashYOffsets[scan - 2] == lastSplashY; ++scan) vertIdx++;
+                    int8_t lastSplashY = offPtr[vertIdx - 2];
+                    int scan = vertIdx + 1;
+                    while (scan < totalVerts && offPtr[scan - 2] == lastSplashY) { ++scan; ++vertIdx; }
                 }
                 if (vertIdx == offCount + 1) {
                     xPoints[nPoints] = maxx; yPoints[nPoints] = miny;
                 } else {
                     xPoints[nPoints] = minx + (((vertIdx - 2) * length) >> 10);
-                    yPoints[nPoints] = miny - ((splashYOffsets[vertIdx - 2] * length) >> 10);
+                    yPoints[nPoints] = miny - ((offPtr[vertIdx - 2] * length) >> 10);
                 }
                 nPoints++;
                 vertIdx++;

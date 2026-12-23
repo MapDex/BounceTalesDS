@@ -702,12 +702,6 @@ void ParticleObject::rotatePoint(int angleDeg, int x, int y) {
 void ParticleObject::draw(Graphics *graphics, Matrix *rootMatrix) {
     (void)graphics;
     int delta = GameRuntime::getFrameDeltaMs();
-    const int rm00 = rootMatrix->m00, rm01 = rootMatrix->m01;
-    const int rm10 = rootMatrix->m10, rm11 = rootMatrix->m11;
-    const int rtx = rootMatrix->translationX, rty = rootMatrix->translationY;
-    const bool simpleTransform = (rm00 == 65536 && rm01 == 0 && rm10 == 0 && rm11 == 65536);
-    int singleFrameCount = -1;
-    if (imageCount == 1) singleFrameCount = GameRuntime::getImageAnimationFrameCount(imageIDs[0]);
     int particleIndex = 0;
     while (particleIndex < particleCount + 1) {
         particleLifespans[particleIndex] -= delta;
@@ -751,36 +745,12 @@ void ParticleObject::draw(Graphics *graphics, Matrix *rootMatrix) {
         if (type == TYPE_BUBBLES && particlePositionsY[particleIndex] >= bubblePopY) lifespanEnd = true;
         int i;
         if (!lifespanEnd) {
-            int imgId;
-            int frameCount;
-            if (imageCount == 1) {
-                imgId = imageIDs[0];
-                frameCount = singleFrameCount;
-            } else {
-                imgId = imageIDs[particleImageIndices[particleIndex]];
-                frameCount = GameRuntime::getImageAnimationFrameCount(imgId);
-            }
-            int frame;
-            if (frameCount <= 8) {
-                int n = particleLifespans[particleIndex] * frameCount;
-                frame = 0;
-                while (n >= animationLifespan) { n -= animationLifespan; frame++; }
-            } else {
-                frame = (particleLifespans[particleIndex] * frameCount) / animationLifespan;
-            }
+            int frameCount = GameRuntime::getImageAnimationFrameCount(imageIDs[particleImageIndices[particleIndex]]);
+            int frame = (particleLifespans[particleIndex] * frameCount) / animationLifespan;
             if (frame > frameCount - 1) frame = frameCount - 1;
-            int outX, outY;
-            if (simpleTransform) {
-                outX = particlePositionsX[particleIndex] + rtx;
-                outY = particlePositionsY[particleIndex] + rty;
-            } else {
-                int px = particlePositionsX[particleIndex];
-                int py = particlePositionsY[particleIndex];
-                outX = (int)(((int64_t)rm00 * px + (int64_t)rm01 * py) >> 16) + rtx;
-                outY = (int)(((int64_t)rm10 * px + (int64_t)rm11 * py) >> 16) + rty;
-            }
-            int frameMap = GameRuntime::getImageIdAfterAnimation(imgId, (frameCount - 1) - frame);
-            GameRuntime::drawImageRes(outX, outY, frameMap);
+            rootMatrix->mulVector(particlePositionsX[particleIndex], particlePositionsY[particleIndex]);
+            GameRuntime::drawAnimatedImageRes(Matrix::vectorMulRslX >> 16, Matrix::vectorMulRslY >> 16,
+                                              imageIDs[particleImageIndices[particleIndex]], (frameCount - 1) - frame);
             i = particleIndex;
         } else if (particleIndex == particleCount) {
             particleCount--;

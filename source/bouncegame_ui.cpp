@@ -204,23 +204,68 @@ int BounceGame::drawStylizedNumber(int x, int y, int value, int anchor, bool all
 }
 
 void BounceGame::drawLevelSelectUI(int x, int y, int levelId, int bottomY, int i5) {
-    (void)i5;
+    (void)x; (void)y; (void)bottomY; (void)i5;
+    Graphics *grp = GameRuntime::getGraphicsObj();
+    int screenCX = GameRuntime::currentWidth >> 1;
     int type = getLevelType(levelId);
-    if (type == 0) GameRuntime::drawImageRes(x, y, 8);
-    else if (type == 2) GameRuntime::drawImageRes(x, y, 380);
-    GameRuntime::drawImageRes(x, y, LEVEL_COVER_ART_IMAGE_IDS[levelId]);
+    int coverId = LEVEL_COVER_ART_IMAGE_IDS[levelId];
+    int coverW = GameRuntime::getImageMapParam(coverId, 0);
+    int coverH = GameRuntime::getImageMapParam(coverId, 1);
+    int coverOX = GameRuntime::getImageMapParam(coverId, 2);
+    int coverOY = GameRuntime::getImageMapParam(coverId, 3);
+    if (coverW <= 0) coverW = 126;
+    if (coverH <= 0) coverH = 78;
+    const int artMaxW = 212, artMaxH = 114;
+    int pctW = (artMaxW * 100) / coverW;
+    int pctH = (artMaxH * 100) / coverH;
+    int pct = pctW < pctH ? pctW : pctH;
+    if (pct < 1) pct = 1;
+    auto sc = [pct](int v) -> int {
+        long long p = (long long)v * pct;
+        return (int)((p >= 0 ? (p + 50) : (p - 50)) / 100);
+    };
+    int scaledW = sc(coverW);
+    int scaledH = sc(coverH);
+    int leftOff = sc(-coverOX);
+    int topOff = sc(-coverOY);
+    int artCenterX = screenCX;
+    int artCenterY = 258;
+    int anchorX = artCenterX - (leftOff + scaledW / 2);
+    int anchorY = artCenterY - (topOff + scaledH / 2);
+
+    if (type == 0) GameRuntime::drawImageResScaled(anchorX, anchorY, 8, pct, 100);
+    else if (type == 2) GameRuntime::drawImageResScaled(anchorX, anchorY, 380, pct, 100);
+    GameRuntime::drawImageResScaled(anchorX, anchorY, coverId, pct, 100);
+
+    // Big chapter title centered in the top screen.
+    int titleLineH = gfxTitleFontHeight();
+    int titleY1 = 63;
+    int titleY2 = titleY1 + titleLineH + 6;
+    std::string chapterStr;
+    if (isBonusLevel(levelId)) {
+        chapterStr = StringManager::getMessage(MSG_UI_CHAPTERNO_BONUS, getLevelChapterNumber(levelId));
+    } else {
+        chapterStr = StringManager::getMessage(MSG_UI_CHAPTERNO_STD, getLevelChapterNumber(levelId));
+    }
+    std::string nameStr = StringManager::getMessage(LEVEL_NAME_MESSAGE_IDS[levelId]);
+    int tw1 = gfxTitleTextWidth(chapterStr.c_str(), 0, (int)chapterStr.size());
+    int tw2 = gfxTitleTextWidth(nameStr.c_str(), 0, (int)nameStr.size());
+    grp->drawTitleString(chapterStr.c_str(), (int)chapterStr.size(), screenCX - tw1 / 2, titleY1, 0xFF7800, 0x000000);
+    grp->drawTitleString(nameStr.c_str(), (int)nameStr.size(), screenCX - tw2 / 2, titleY2, 0xFF7800, 0x000000);
+
+    const int statsY = 124;
     GameRuntime::setTextStyle(-3, 1);
     GameRuntime::setTextColor(0, 0);
     if (!isLevelUnlocked(levelId)) {
-        GameRuntime::drawImageRes(x, y, 149);
+        GameRuntime::drawImageResScaled(anchorX, anchorY, 149, pct, 100);
         if (isBonusLevel(levelId)) {
             int req = 0;
             for (int i = 0; i < 6; i += 2) if (levelId == BONUS_LEVEL_INFO[i]) req = BONUS_LEVEL_INFO[i + 1];
             std::string unlockMsg = StringManager::getMessage(MSG_NEED_COLLECT_COUNT, req);
             int a2 = GameRuntime::getStrRenderWidth(-3, unlockMsg, 0, (int)unlockMsg.size()) + 23 + 5;
-            int i8 = (GameRuntime::currentWidth >> 1) - (a2 >> 1);
-            GameRuntime::drawImageResAnchored(i8, i5, 102, 20);
-            GameRuntime::drawText(unlockMsg.c_str(), (int)unlockMsg.size(), i8 + 23 + 5, i5, 20);
+            int i8 = screenCX - (a2 >> 1);
+            GameRuntime::drawImageResAnchored(i8, statsY, 102, 20);
+            GameRuntime::drawText(unlockMsg.c_str(), (int)unlockMsg.size(), i8 + 23 + 5, statsY, 20);
         }
     } else {
         int a3 = GameRuntime::getFontHeight(-3) + 1;
@@ -229,15 +274,16 @@ void BounceGame::drawLevelSelectUI(int x, int y, int levelId, int bottomY, int i
         int a6 = GameRuntime::getStrRenderWidth(-3, a5, 0, (int)a5.size());
         int myScore = getLevelLocalHighScore(levelId);
         if (!(myScore > 0)) myScore = 0;
-        int i11 = ((GameRuntime::currentWidth >> 1) - (a6 >> 1)) - 6;
+        int i11 = ((screenCX) - (a6 >> 1)) - 6;
         std::string dbl = "00/00";
         int a7 = GameRuntime::getStrRenderWidth(-3, dbl, 0, (int)dbl.size()) + 23 + 11;
+        (void)a7;
         std::string a8 = StringManager::getMessage(MSG_SCORE, myScore);
-        GameRuntime::drawText(a8.c_str(), (int)a8.size(), i11, i5, 20);
+        GameRuntime::drawText(a8.c_str(), (int)a8.size(), i11, statsY, 20);
         if (!isBonusLevel(levelId)) {
             std::string eggStr = std::to_string(getLevelEggCount(levelId)) + "/30";
-            GameRuntime::drawImageResAnchored(i11, i5 + a3, 102, 20);
-            GameRuntime::drawText(eggStr.c_str(), (int)eggStr.size(), i11 + 23 + 11, i5 + a3 + 11, 6);
+            GameRuntime::drawImageResAnchored(i11, statsY + a3, 102, 20);
+            GameRuntime::drawText(eggStr.c_str(), (int)eggStr.size(), i11 + 23 + 11, statsY + a3 + 11, 6);
         }
         if (wasLevelBeaten(GAME_CLEAR_LEVEL) && !isBonusLevel(levelId)) {
             int d = getCollectionChallengeRank(levelId);
@@ -245,26 +291,14 @@ void BounceGame::drawLevelSelectUI(int x, int y, int levelId, int bottomY, int i
             int e = getTimerChallengeRank(levelId);
             int i13 = e > -1 ? TROPHY_IMAGE_IDS[e] : e;
             std::string timer = formatGameTimer(getLevelClearTime(levelId));
-            GameRuntime::drawImageResAnchored(i11, i5 + a4, 103, 20);
-            GameRuntime::drawText(timer.c_str(), (int)timer.size(), i11 + 23 + 11, i5 + a4 + 11, 6);
+            GameRuntime::drawImageResAnchored(i11, statsY + a4, 103, 20);
+            GameRuntime::drawText(timer.c_str(), (int)timer.size(), i11 + 23 + 11, statsY + a4 + 11, 6);
             std::string tstr = "00:00";
             int a9 = GameRuntime::getStrRenderWidth(-3, tstr, 0, (int)tstr.size()) + 23 + 11;
-            if (i12 > -1) GameRuntime::drawImageResAnchored(i11 + a9 + 11, i5 + a3, i12, 20);
-            if (i13 > -1) GameRuntime::drawImageResAnchored(a9 + i11 + 11, i5 + a4, i13, 20);
+            if (i12 > -1) GameRuntime::drawImageResAnchored(i11 + a9 + 11, statsY + a3, i12, 20);
+            if (i13 > -1) GameRuntime::drawImageResAnchored(a9 + i11 + 11, statsY + a4, i13, 20);
         }
     }
-    GameRuntime::setTextStyle(-2, 3);
-    GameRuntime::setTextColor(0, 0xFF7800);
-    GameRuntime::setTextColor(1, 0);
-    if (isBonusLevel(levelId)) {
-        std::string numStr = StringManager::getMessage(MSG_UI_CHAPTERNO_BONUS, getLevelChapterNumber(levelId));
-        GameRuntime::drawText(numStr.c_str(), (int)numStr.size(), x, bottomY - GameRuntime::getFontHeight(GameRuntime::getCurrentFont()), 33);
-    } else {
-        std::string numStr = StringManager::getMessage(MSG_UI_CHAPTERNO_STD, getLevelChapterNumber(levelId));
-        GameRuntime::drawText(numStr.c_str(), (int)numStr.size(), x, bottomY - GameRuntime::getFontHeight(GameRuntime::getCurrentFont()), 33);
-    }
-    std::string levelName = StringManager::getMessage(LEVEL_NAME_MESSAGE_IDS[levelId]);
-    GameRuntime::drawText(levelName.c_str(), (int)levelName.size(), x, bottomY, G_BOTTOM | G_HCENTER);
 }
 
 void BounceGame::drawBookFrame(int xpos, int ypos, Graphics *graphics) {
