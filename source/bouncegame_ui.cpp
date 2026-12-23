@@ -215,27 +215,17 @@ void BounceGame::drawLevelSelectUI(int x, int y, int levelId, int bottomY, int i
     int coverOY = GameRuntime::getImageMapParam(coverId, 3);
     if (coverW <= 0) coverW = 126;
     if (coverH <= 0) coverH = 78;
-    const int artMaxW = 212, artMaxH = 114;
-    int pctW = (artMaxW * 100) / coverW;
-    int pctH = (artMaxH * 100) / coverH;
-    int pct = pctW < pctH ? pctW : pctH;
-    if (pct < 1) pct = 1;
-    auto sc = [pct](int v) -> int {
-        long long p = (long long)v * pct;
-        return (int)((p >= 0 ? (p + 50) : (p - 50)) / 100);
-    };
-    int scaledW = sc(coverW);
-    int scaledH = sc(coverH);
-    int leftOff = sc(-coverOX);
-    int topOff = sc(-coverOY);
-    int artCenterX = screenCX;
     int artCenterY = 258;
-    int anchorX = artCenterX - (leftOff + scaledW / 2);
-    int anchorY = artCenterY - (topOff + scaledH / 2);
+    int artTop = artCenterY - coverH / 2;
+    if (artTop < 180) artTop = 180;
+    if (artTop + coverH > 314) artTop = 314 - coverH;
+    if (artTop < 180) artTop = 180;
+    int anchorX = screenCX + coverOX - coverW / 2;
+    int anchorY = artTop + coverOY;
 
-    if (type == 0) GameRuntime::drawImageResScaled(anchorX, anchorY, 8, pct, 100);
-    else if (type == 2) GameRuntime::drawImageResScaled(anchorX, anchorY, 380, pct, 100);
-    GameRuntime::drawImageResScaled(anchorX, anchorY, coverId, pct, 100);
+    if (type == 0) GameRuntime::drawImageRes(anchorX, anchorY, 8);
+    else if (type == 2) GameRuntime::drawImageRes(anchorX, anchorY, 380);
+    GameRuntime::drawImageRes(anchorX, anchorY, coverId);
 
     // Big chapter title centered in the top screen.
     int titleLineH = gfxTitleFontHeight();
@@ -257,7 +247,7 @@ void BounceGame::drawLevelSelectUI(int x, int y, int levelId, int bottomY, int i
     GameRuntime::setTextStyle(-3, 1);
     GameRuntime::setTextColor(0, 0);
     if (!isLevelUnlocked(levelId)) {
-        GameRuntime::drawImageResScaled(anchorX, anchorY, 149, pct, 100);
+        GameRuntime::drawImageRes(anchorX, anchorY, 149);
         if (isBonusLevel(levelId)) {
             int req = 0;
             for (int i = 0; i < 6; i += 2) if (levelId == BONUS_LEVEL_INFO[i]) req = BONUS_LEVEL_INFO[i + 1];

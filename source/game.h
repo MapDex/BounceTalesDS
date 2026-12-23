@@ -1065,7 +1065,6 @@ public:
     static int getCompoundSpriteParamEx(int imgMapId, int paramIndex);
     static int getImageAnimationFrameCount(int imageId);
     static void drawImageRes(int xpos, int ypos, int mapId);
-    static void drawImageResScaled(int xpos, int ypos, int mapId, int num, int den);
     static void drawImageResAnchored(int x, int y, int mapId, int anchor);
     static void drawImageResTransformed(int x, int y, int mapId, int anchor, int transform);
     static void replaceImageResource(int imageId, Image *image);

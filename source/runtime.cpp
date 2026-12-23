@@ -518,56 +518,6 @@ __attribute__((section(".itcm.text.runtime"), noinline)) void GameRuntime::drawI
     }
 }
 
-static inline int scaleFixed(int v, int num, int den) {
-    long long p = (long long)v * num;
-    return (int)((p >= 0 ? (p + (den >> 1)) : (p - (den >> 1))) / den);
-}
-
-static void drawImageResScaledRec(int xpos, int ypos, int mapId, int num, int den) {
-    if (mapId < 0) return;
-    if (mapId < 326) {
-        const ImgMapDef &m = IMG_MAPS[mapId];
-        int imgId = m.img;
-        if (imgId < 0 || imgId >= 46 || !sImageResources[imgId]) return;
-        if (m.w <= 0 || m.h <= 0) return;
-        int dw = scaleFixed(m.w, num, den);
-        int dh = scaleFixed(m.h, num, den);
-        if (dw <= 0 || dh <= 0) return;
-        int drawX = xpos - scaleFixed(m.ox, num, den);
-        int drawY = ypos - scaleFixed(m.oy, num, den);
-        GameRuntime::getGraphicsObj()->drawRegionScaled(sImageResources[imgId], m.ax, m.ay, m.w, m.h, drawX, drawY, dw, dh);
-        return;
-    }
-    int idx = mapId - 326;
-    if (idx < 0 || idx >= 214) return;
-    const ExtSpriteDef &e = EXT_SPRITES[idx];
-    if (e.type == 0) {
-        int w = e.params[0], h = e.params[1], ox = e.params[2], oy = e.params[3];
-        int imgId = e.params[6];
-        if (imgId < 0 || imgId >= 46 || !sImageResources[imgId]) return;
-        if (w <= 0 || h <= 0) return;
-        int dw = scaleFixed(w, num, den);
-        int dh = scaleFixed(h, num, den);
-        if (dw <= 0 || dh <= 0) return;
-        int drawX = xpos - scaleFixed(ox, num, den);
-        int drawY = ypos - scaleFixed(oy, num, den);
-        GameRuntime::getGraphicsObj()->drawRegionScaled(sImageResources[imgId], e.params[4], e.params[5], w, h,
-                                    drawX, drawY, dw, dh);
-    } else if (e.type == 1) {
-        const int16_t *subs = EXT_SUBS + (int)e.subOff * 3;
-        for (int i = 0; i < e.count; i++) {
-            int dx = scaleFixed(subs[i * 3], num, den);
-            int dy = scaleFixed(subs[i * 3 + 1], num, den);
-            drawImageResScaledRec(xpos + dx, ypos + dy, subs[i * 3 + 2], num, den);
-        }
-    }
-}
-
-void GameRuntime::drawImageResScaled(int xpos, int ypos, int mapId, int num, int den) {
-    if (num <= 0 || den <= 0) return;
-    drawImageResScaledRec(xpos, ypos, mapId, num, den);
-}
-
 void GameRuntime::drawImageResAnchored(int x, int y, int mapId, int anchor) {
     int adjustX = x + getImageMapParam(mapId, 2);
     int adjustY = getImageMapParam(mapId, 3) + y;
